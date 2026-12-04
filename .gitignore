@@ -34,6 +34,9 @@ log/
 /data/*.key
 /data/media/
 
+# Release artifacts
+dist/
+
 # Node dependencies
 node_modules/
 frontend/node_modules/

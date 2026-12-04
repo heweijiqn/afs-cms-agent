@@ -137,7 +137,7 @@ function wireDatePresets(form, onPick) {
   form.querySelectorAll("[data-days]").forEach(btn => {
     btn.onclick = () => {
       const days = Number(btn.dataset.days);
-      const end = form.elements.end.value || isoShift("", -1);
+      const end = form.elements.end.value || isoShift("", 0);
       form.elements.end.value = end;
       form.elements.start.value = isoShift(end, -(days - 1));
       onPick();

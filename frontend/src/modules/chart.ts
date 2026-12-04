@@ -1,5 +1,5 @@
 export function mountChart(canvas, caption, points, format, {
-  labels = ["花费", "收入"], colors = ["#9fb4ca", "#2aa98c"], fields = ["spend", "revenue"]
+  labels = ["花费", "收入"], colors = ["#93c5fd", "#0f766e"], fields = ["spend", "revenue"]
 } = {}) {
   const ctx = canvas.getContext("2d");
   if (!ctx || !points.length) return () => {};
@@ -14,7 +14,7 @@ export function mountChart(canvas, caption, points, format, {
     canvas.width = width * ratio;
     canvas.height = height * ratio;
     ctx.scale(ratio, ratio);
-    ctx.font = "12px system-ui";
+    ctx.font = '12px "Inter", "Microsoft YaHei UI", system-ui, sans-serif';
     const left = Math.max(45, Math.ceil(ctx.measureText(max.toLocaleString("zh-CN")).width) + 12);
     const top = 13, bottom = height - 27, right = width - 9;
     const group = (right - left) / points.length;
@@ -22,10 +22,10 @@ export function mountChart(canvas, caption, points, format, {
     ctx.textBaseline = "middle";
     for (let step = 0; step <= 4; step++) {
       const y = bottom - (bottom - top) * step / 4;
-      ctx.fillStyle = "#62778c";
+      ctx.fillStyle = "#718096";
       ctx.textAlign = "right";
       ctx.fillText(Math.round(max * step / 4).toLocaleString("zh-CN"), left - 8, y);
-      ctx.strokeStyle = "#e2eaf1";
+      ctx.strokeStyle = "#e6ecf3";
       ctx.beginPath();
       ctx.moveTo(left, y);
       ctx.lineTo(right, y);
@@ -36,7 +36,7 @@ export function mountChart(canvas, caption, points, format, {
     points.forEach((point, index) => {
       const x = left + group * (index + .5);
       if (index === selection) {
-        ctx.fillStyle = "#e9f6f2";
+        ctx.fillStyle = "rgba(37,99,235,0.08)";
         ctx.fillRect(x - group / 2, top, group, bottom - top);
       }
       fields.forEach((field, series) => {
@@ -47,7 +47,7 @@ export function mountChart(canvas, caption, points, format, {
         ctx.fillRect(offset, value >= 0 ? bottom - h : bottom, bar, Math.max(0, h));
       });
       if (index % labelsEvery === 0) {
-        ctx.fillStyle = "#62778c";
+        ctx.fillStyle = "#718096";
         ctx.textAlign = "center";
         ctx.fillText(point.date.slice(5), x, bottom + 15);
       }

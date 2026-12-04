@@ -2,6 +2,9 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import "./styles/console.css";
+import "./styles/tokens.css";
+import "./styles/polish.css";
+import "./styles/theme.css";
 
 const rootEl = document.getElementById("root");
 if (rootEl) {

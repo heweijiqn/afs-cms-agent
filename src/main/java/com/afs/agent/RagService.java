@@ -28,6 +28,14 @@ class RagService {
     private static final int CHUNK_OVERLAP = 80;
     private static final int MAX_CHUNKS_PER_DOC = 12;
 
+    /**
+     * Retrieval gate. An off-corpus question still produces six "nearest" chunks with scores
+     * around 0.22, and feeding those to the model is how RAG answers get invented. A hit is
+     * kept only if it clears an absolute floor and stays within reach of the best hit.
+     */
+    private static final double MIN_SCORE = 0.26;
+    private static final double RELATIVE_FLOOR = 0.55;
+
     record Hit(long chunkId, String docType, String docId, String site, String title,
                int chunkIndex, String content, double vectorScore, double keywordScore, double score) {}
 
@@ -89,6 +97,7 @@ class RagService {
         stats.put("rebuildMs", System.currentTimeMillis() - started);
         stats.put("builtAt", java.time.OffsetDateTime.now().toString());
         indexStats.set(stats);
+        rememberFingerprint(chunks);
         log.info("RAG index rebuilt: {} documents, {} chunks in {} ms", docs, chunks, stats.get("rebuildMs"));
         return stats;
     }
@@ -184,6 +193,25 @@ class RagService {
         return expanded.toString();
     }
 
+    /**
+     * Site-scoped search first, then a global fallback.
+     *
+     * <p>Questions about a category ("are folding treadmills noisy") are not publisher-bound, and
+     * restricting to one site can leave a single chunk of context. When the scoped pool is thin we
+     * widen to the whole corpus and merge, keeping the better hit when the two overlap.
+     */
+    List<Hit> searchWithFallback(String query, String site, int topK) {
+        List<Hit> scoped = search(query, site, topK);
+        if (site == null || site.isBlank() || scoped.size() >= Math.min(3, topK)) return scoped;
+        List<Hit> global = search(query, null, topK);
+        java.util.LinkedHashMap<Long, Hit> merged = new java.util.LinkedHashMap<>();
+        for (Hit hit : scoped) merged.put(hit.chunkId(), hit);
+        for (Hit hit : global) merged.putIfAbsent(hit.chunkId(), hit);
+        List<Hit> all = new ArrayList<>(merged.values());
+        all.sort((left, right) -> Double.compare(right.score(), left.score()));
+        return all.subList(0, Math.min(Math.max(1, topK), all.size()));
+    }
+
     List<Hit> search(String query, String site, int topK) {
         String expandedQuery = expandQuery(query);
         float[] queryVector = LocalEmbedding.embed(expandedQuery);
@@ -203,7 +231,15 @@ class RagService {
             return null;
         }, args);
         hits.sort((left, right) -> Double.compare(right.score(), left.score()));
-        return hits.subList(0, Math.min(Math.max(1, topK), hits.size()));
+        if (hits.isEmpty()) return List.of();
+        double gate = Math.max(MIN_SCORE, hits.get(0).score() * RELATIVE_FLOOR);
+        List<Hit> kept = new ArrayList<>();
+        for (Hit hit : hits) {
+            if (hit.score() < gate) break;
+            kept.add(hit);
+            if (kept.size() >= Math.max(1, topK)) break;
+        }
+        return kept;
     }
 
     Answer answer(String question, String site, int topK) {
@@ -213,7 +249,7 @@ class RagService {
     /** {@code allowCache=false} is used by the eval harness so latency numbers stay honest. */
     Answer answer(String question, String site, int topK, boolean allowCache) {
         long started = System.currentTimeMillis();
-        List<Hit> hits = search(question, site, topK);
+        List<Hit> hits = searchWithFallback(question, site, topK);
         StringBuilder context = new StringBuilder();
         List<Citation> citations = new ArrayList<>();
         for (int i = 0; i < hits.size(); i++) {
@@ -222,6 +258,11 @@ class RagService {
                     .append(abbreviate(hit.content(), 700)).append('\n');
             citations.add(new Citation(hit.docType(), hit.docId(), hit.site(), hit.title(),
                     hit.chunkIndex(), abbreviate(hit.content(), 220)));
+        }
+        if (hits.isEmpty()) {
+            int version = prompts.activeVersion("rag.answer");
+            return new Answer("知识库里没有与该问题足够相关的片段，无法据此回答。可以换一种说法，或先补充相关内容再重建索引。",
+                    List.of(), 0, 0, System.currentTimeMillis() - started, false, "no-evidence", version);
         }
         String prompt = prompts.render("rag.answer", Map.of("question", question, "context", context.toString()));
         int version = prompts.activeVersion("rag.answer");
@@ -276,8 +317,58 @@ class RagService {
         stats.put("documents", docs == null ? 0 : docs);
         stats.put("dimensions", LocalEmbedding.DIM);
         stats.put("embedding", "local-hash-384");
-        stats.put("lastRebuild", indexStats.get());
+        stats.put("minScore", MIN_SCORE);
+        stats.put("relativeFloor", RELATIVE_FLOOR);
+        Map<String, Object> last = indexStats.get();
+        if (last.isEmpty()) {
+            // Rebuilt before a restart: recover the metadata that is still on disk.
+            Map<String, Object> recovered = new LinkedHashMap<>();
+            try {
+                String builtAt = db.queryForObject("SELECT v FROM ai_index_meta WHERE k = 'built_at'", String.class);
+                String fingerprint = db.queryForObject("SELECT v FROM ai_index_meta WHERE k = 'fingerprint'",
+                        String.class);
+                if (builtAt != null) recovered.put("builtAt", builtAt);
+                if (fingerprint != null) recovered.put("corpusFingerprint", fingerprint);
+            } catch (Exception ignored) {
+                // Metadata table missing on older databases; counts above are still accurate.
+            }
+            last = recovered;
+        }
+        stats.put("lastRebuild", last);
+        stats.put("stale", indexStale());
         return stats;
+    }
+
+    /** Corpus fingerprint: changes whenever articles, feedback or ad copy are added or removed. */
+    String corpusFingerprint() {
+        Integer articles = db.queryForObject("SELECT COUNT(*) FROM article_info WHERE partner = 'AFS Media'",
+                Integer.class);
+        Integer feedback = db.queryForObject("SELECT COUNT(*) FROM feedback", Integer.class);
+        Integer copy = db.queryForObject("SELECT COUNT(*) FROM ad_text", Integer.class);
+        String raw = (articles == null ? 0 : articles) + ":" + (feedback == null ? 0 : feedback)
+                + ":" + (copy == null ? 0 : copy);
+        return Integer.toHexString(raw.hashCode()) + "-" + raw;
+    }
+
+    boolean indexStale() {
+        if (isEmpty()) return true;
+        try {
+            String stored = db.queryForObject("SELECT v FROM ai_index_meta WHERE k = 'fingerprint'", String.class);
+            return stored == null || !stored.equals(corpusFingerprint());
+        } catch (Exception missing) {
+            return true;
+        }
+    }
+
+    private void rememberFingerprint(int chunks) {
+        upsertMeta("fingerprint", corpusFingerprint());
+        upsertMeta("built_at", java.time.OffsetDateTime.now().toString());
+        upsertMeta("chunks", Integer.toString(chunks));
+    }
+
+    private void upsertMeta(String key, String value) {
+        db.update("MERGE INTO ai_index_meta (k, v, updated_at) KEY(k) VALUES (?, ?, ?)",
+                key, value, java.sql.Timestamp.valueOf(java.time.LocalDateTime.now()));
     }
 
     boolean isEmpty() {

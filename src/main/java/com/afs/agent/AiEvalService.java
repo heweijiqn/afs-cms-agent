@@ -71,12 +71,32 @@ class AiEvalService {
         long latencyTotal = 0;
         int cacheHits = 0;
         double recallTotal = 0;
+        double retrievalRecallTotal = 0;
+        int retrievalHitAt3 = 0;
         List<Map<String, Object>> details = new ArrayList<>();
         for (Map<String, Object> testCase : cases) {
             String question = String.valueOf(testCase.get("question"));
             String site = testCase.get("site") == null ? "" : String.valueOf(testCase.get("site"));
             List<String> keywords = List.of(String.valueOf(testCase.get("expected_keywords")).split("\\|"));
             boolean expectRefusal = keywords.stream().anyMatch("REFUSE"::equalsIgnoreCase);
+            // Retrieval is scored separately from generation: a good answer over bad evidence
+            // still means the index or the query rewrite is wrong.
+            var retrieved = rag.searchWithFallback(question, site, 6);
+            StringBuilder retrievedText = new StringBuilder();
+            for (var hit : retrieved.subList(0, Math.min(3, retrieved.size()))) {
+                retrievedText.append(hit.content()).append(' ');
+            }
+            String retrievedHaystack = retrievedText.toString().toLowerCase(Locale.ROOT);
+            int retrievedMatched = 0;
+            for (String keyword : keywords) {
+                if (keyword.isBlank() || "REFUSE".equalsIgnoreCase(keyword)) continue;
+                if (retrievedHaystack.contains(keyword.toLowerCase(Locale.ROOT))) retrievedMatched++;
+            }
+            int scoredKeywords = (int) keywords.stream().filter(k -> !"REFUSE".equalsIgnoreCase(k)).count();
+            double retrievalRecall = scoredKeywords == 0 ? 1.0 : (double) retrievedMatched / scoredKeywords;
+            if (retrievalRecall >= 0.6) retrievalHitAt3++;
+            retrievalRecallTotal += retrievalRecall;
+
             var answer = rag.answer(question, site, 6, false);
             String haystack = (answer.answer() + " " + answer.citations().stream()
                     .map(RagService.Citation::snippet).reduce("", (left, right) -> left + " " + right))
@@ -113,6 +133,8 @@ class AiEvalService {
             detail.put("latencyMs", answer.latencyMs());
             detail.put("mode", answer.model());
             detail.put("answerChars", answer.answer().length());
+            detail.put("retrievalRecall", Math.round(retrievalRecall * 1000) / 1000d);
+            detail.put("retrievedChunks", retrieved.size());
             details.add(detail);
         }
 
@@ -124,6 +146,8 @@ class AiEvalService {
         metrics.put("avgKeywordRecall", round3(recallTotal / cases.size()));
         metrics.put("avgLatencyMs", Math.round((double) latencyTotal / cases.size()));
         metrics.put("cacheHitRate", round3((double) cacheHits / cases.size()));
+        metrics.put("avgRetrievalRecall", round3(retrievalRecallTotal / cases.size()));
+        metrics.put("retrievalHitAt3", round3((double) retrievalHitAt3 / cases.size()));
         metrics.put("promptVersion", promptsVersion());
         metrics.put("details", details);
         int avgLatency = (int) Math.round((double) latencyTotal / cases.size());

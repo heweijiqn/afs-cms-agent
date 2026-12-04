@@ -85,3 +85,17 @@ CREATE TABLE IF NOT EXISTS ai_eval_run (
     cache_hit_rate DOUBLE DEFAULT 0,
     ctime TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS ai_index_meta (
+    k VARCHAR(64) PRIMARY KEY,
+    v VARCHAR(512) NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS adsense_data_resource ON adsense_data(ad_resource_id, `date`);
+CREATE INDEX IF NOT EXISTS tiktok_data_campaign ON tiktok_data(campaign_id, `date`);
+CREATE INDEX IF NOT EXISTS taboola_data_campaign ON taboola_data(campaign_id, `date`);
+CREATE INDEX IF NOT EXISTS google_data_campaign ON google_data(campaign_id, `date`);
+CREATE INDEX IF NOT EXISTS meta_data_campaign ON meta_data(campaign_id, `date`);
+CREATE INDEX IF NOT EXISTS ad_data_ad ON ad_data(ad_id, day_time);
+CREATE INDEX IF NOT EXISTS feedback_site ON feedback(site, ctime);

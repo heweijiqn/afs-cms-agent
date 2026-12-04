@@ -21,5 +21,6 @@ import org.springframework.context.annotation.Profile;
         WorkspacePlatformIdentifiers.class, RealisticPlatformDataMigration.class,
         RealisticWorkspaceExpansion.class, RealisticReportConfigs.class, AiImageGenerator.class,
         PromptRegistry.class, SemanticCache.class, RagService.class, AiEvalService.class,
-        AiJobQueue.class, AiPlatformBootstrap.class, AiPlatformController.class})
+        AiJobQueue.class, AiPlatformBootstrap.class, AiPlatformController.class,
+        WorkspaceDataTopUp.class})
 public class LocalWorkspaceConfiguration {}
