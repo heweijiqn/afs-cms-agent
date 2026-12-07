@@ -109,23 +109,57 @@ body {
 }
 
 .navigation a {
+  position: relative;
+  isolation: isolate;
   min-height: 37px;
   padding: 7px 10px;
   border-radius: 7px;
   color: #b6c2d2;
+  background: transparent;
+  box-shadow: none;
   font-size: 14px;
   font-weight: 520;
   transform: none;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease;
+}
+
+.navigation a::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, 0.065);
+  opacity: 0;
+  transform: scaleX(0.94);
+  transform-origin: left center;
+  transition:
+    opacity 150ms ease,
+    transform 220ms var(--ease-out),
+    box-shadow 220ms var(--ease-out);
 }
 
 .navigation a:hover {
   color: #ffffff;
-  background: rgba(255, 255, 255, 0.065);
-  transform: none;
+  background: transparent;
+}
+
+.navigation a:hover::before {
+  opacity: 1;
+  transform: scaleX(1);
 }
 
 .navigation a[aria-current="page"] {
   color: #eff6ff;
+  background: transparent;
+  box-shadow: none;
+}
+
+.navigation a[aria-current="page"]::before {
+  opacity: 1;
+  transform: scaleX(1);
   background: linear-gradient(90deg, rgba(37, 99, 235, 0.34), rgba(37, 99, 235, 0.13));
   box-shadow: inset 3px 0 0 #60a5fa;
 }
