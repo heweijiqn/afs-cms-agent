@@ -178,6 +178,47 @@ class LocalConsoleIntegrationTest {
         throw new AssertionError("analysis never finished for " + path + ": " + run);
     }
 
+    /** Swagger 文档与接口统计必须免签名可读，且统计口径与文档一致。 */
+    @Test
+    void openApiDocsAndStatsAreReadableWithoutSignature() throws Exception {
+        var docs = cms.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn().getResponse();
+        var specification = json.readTree(docs.getContentAsByteArray());
+        assertThat(specification.path("openapi").asText()).startsWith("3.");
+        assertThat(specification.path("info").path("title").asText()).isEqualTo("AFS 投放管理接口");
+        int documented = 0;
+        var paths = specification.path("paths");
+        for (var path = paths.fieldNames(); path.hasNext(); ) {
+            documented += paths.path(path.next()).size();
+        }
+        assertThat(documented).isGreaterThan(0);
+        int declared = specification.path("x-api-total").asInt();
+        assertThat(declared).isGreaterThan(0);
+        assertThat(specification.path("x-api-documented").asInt()).isEqualTo(documented);
+        assertThat(specification.path("info").path("description").asText())
+                .contains("接口总数 " + declared).contains("本文档列出 " + documented);
+        assertThat(specification.path("security")).isNotEmpty();
+
+        var stats = json.readTree(cms.perform(get("/openapi/stats")).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray());
+        assertThat(stats.path("code").asInt()).isZero();
+        int total = stats.at("/data/totalOperations").asInt();
+        assertThat(total).isGreaterThan(0);
+        // 文档标称的总数必须与统计端点一致。
+        assertThat(total).isEqualTo(declared);
+        assertThat(documented).isGreaterThan(0);
+        assertThat(stats.at("/data/distinctPaths").asInt()).isGreaterThan(0);
+        assertThat(stats.at("/data/byMethod/POST").asInt()).isGreaterThan(0);
+        assertThat(stats.at("/data/byGroup").size()).isGreaterThan(0);
+        assertThat(stats.at("/data/endpoints").isMissingNode()).isTrue();
+
+        var detailed = json.readTree(cms.perform(get("/openapi/stats").param("detail", "true"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        assertThat(detailed.at("/data/endpoints").size()).isEqualTo(total);
+        assertThat(detailed.at("/data/endpoints/0/method").asText()).isNotEmpty();
+        // 文档自身的端点不应计入业务接口。
+        assertThat(detailed.at("/data/byGroup/v3").isMissingNode()).isTrue();
+    }
+
     private void insertTestAdmin() {
         db.update("MERGE INTO `user` (name, password, root, status) KEY(name) VALUES ('local-admin', ?, 1, 1)", SIGNING_KEY);
     }

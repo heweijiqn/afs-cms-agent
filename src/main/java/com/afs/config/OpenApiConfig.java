@@ -1,0 +1,99 @@
+package com.afs.config;
+
+import io.swagger.v3.oas.models.Components;
+import io.swagger.v3.oas.models.OpenAPI;
+import io.swagger.v3.oas.models.info.Contact;
+import io.swagger.v3.oas.models.info.Info;
+import io.swagger.v3.oas.models.security.SecurityRequirement;
+import io.swagger.v3.oas.models.security.SecurityScheme;
+import io.swagger.v3.oas.models.servers.Server;
+import java.util.List;
+import org.springdoc.core.customizers.OpenApiCustomiser;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+/**
+ * OpenAPI 3 文档（springdoc，Swagger UI 挂在 {@code /swagger-ui.html}）。
+ *
+ * <p>接口分两套鉴权：{@code /cms/**} 用 {@code admin-*} 头 + MD5 签名，{@code /api/**} 用
+ * {@code client-*} 头签名。两者都不是标准 Bearer，因此把签名头登记成 apiKey scheme，
+ * 只用于说明「需要哪些头」；真实调用请用控制台或带签名的脚本。</p>
+ */
+@Configuration(proxyBeanMethods = false)
+@ConditionalOnProperty(name = "cms.openapi.enabled", havingValue = "true", matchIfMissing = true)
+public class OpenApiConfig {
+    private static final String CONSOLE_SCHEME = "cms-console-signature";
+    private static final String CLIENT_SCHEME = "public-api-signature";
+
+    @Bean
+    OpenAPI afsOpenApi(@Value("${cms.openapi.server-url:}") String serverUrl) {
+        Info info = new Info()
+                .title("AFS 投放管理接口")
+                .version("1.0.0")
+                .description("""
+                        广告投放 CMS、开放数据 API 与智能体工作台的 HTTP 接口。
+
+                        **鉴权**
+                        - `/cms/**`：需 `admin-console`、`admin-name`、`admin-nonce`、`admin-timestamp`、
+                          `admin-signature`；JSON 请求另需 `admin-body-md5`（请求体的 MD5）。
+                        - `/api/**`：需 `client-app`、`client-nonce`、`client-timestamp`、`client-sign`。
+                        - `/open/**`：内部维护接口，本地模式由本机密钥保护。
+
+                        **签名算法**：`MD5( 路径[?查询串] & 方法 & 按名称升序的 admin-* 头 & 密钥 & )`，
+                        结果为小写十六进制。密钥取自 `data/local-admin.key`（管理台）或应用密钥（开放接口）。
+                        """)
+                .contact(new Contact().name("AFS Media"));
+        OpenAPI openApi = new OpenAPI().info(info)
+                .servers(List.of(new Server().url(serverUrl == null || serverUrl.isBlank() ? "/" : serverUrl.strip())));
+        openApi.setComponents(new Components()
+                .addSecuritySchemes(CONSOLE_SCHEME, signatureScheme("admin-signature",
+                        "管理控制台签名：MD5(路径&方法&admin-* 头&本机密钥&)，另需 admin-console/admin-name/admin-nonce/admin-timestamp"))
+                .addSecuritySchemes(CLIENT_SCHEME, signatureScheme("client-sign",
+                        "开放接口签名：MD5(路径&方法&client-* 头&应用密钥&)，另需 client-app/client-nonce/client-timestamp")));
+        openApi.addSecurityItem(new SecurityRequirement().addList(CONSOLE_SCHEME));
+        return openApi;
+    }
+
+    /**
+     * 把实时接口总数写进文档标题下与扩展字段，Swagger UI 首屏即可看到「一共多少个接口」；
+     * 明细见 {@code GET /openapi/stats?detail=true}。
+     */
+    @Bean
+    OpenApiCustomiser apiCountCustomiser(ApiStatistics statistics) {
+        return openApi -> {
+            ApiStatistics.Snapshot snapshot = statistics.compute();
+            int documented = documentedOperations(openApi);
+            if (openApi.getInfo() == null) openApi.setInfo(new Info());
+            String description = openApi.getInfo().getDescription() == null ? "" : openApi.getInfo().getDescription();
+            openApi.getInfo().setDescription("**" + snapshot.summary()
+                    + "**；按 HTTP 方法展开后本文档列出 " + documented + " 条（不限方法的接口会展开成多条）。\n\n"
+                    + description);
+            openApi.addExtension("x-api-total", snapshot.totalOperations());
+            openApi.addExtension("x-api-documented", documented);
+            openApi.addExtension("x-api-by-method", snapshot.byMethod());
+            openApi.addExtension("x-api-by-group", snapshot.byGroup());
+        };
+    }
+
+    /** 当前文档里实际列出的 operation 数（文档可能按 paths-to-match 收窄）。 */
+    private int documentedOperations(OpenAPI openApi) {
+        if (openApi.getPaths() == null) return 0;
+        int total = 0;
+        for (var pathItem : openApi.getPaths().values()) {
+            for (var operation : pathItem.readOperations()) {
+                if (operation != null) total++;
+            }
+        }
+        return total;
+    }
+
+    private SecurityScheme signatureScheme(String header, String description) {
+        return new SecurityScheme()
+                .type(SecurityScheme.Type.APIKEY)
+                .in(SecurityScheme.In.HEADER)
+                .name(header)
+                .description(description);
+    }
+}

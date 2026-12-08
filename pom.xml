@@ -12,6 +12,7 @@
         <springboot.version>2.7.0</springboot.version>
         <langchain4j.version>1.0.1</langchain4j.version>
         <langgraph4j.version>1.5.14</langgraph4j.version>
+        <springdoc.version>1.7.0</springdoc.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 
@@ -148,6 +149,12 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
+        </dependency>
+        <!-- OpenAPI 3 + Swagger UI（Spring Boot 2.7 对应 springdoc 1.x） -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-ui</artifactId>
+            <version>${springdoc.version}</version>
         </dependency>
     </dependencies>
 

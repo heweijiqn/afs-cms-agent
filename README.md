@@ -191,6 +191,34 @@ python tools\qa\ai_platform_check.py
 
 ---
 
+## 5.5 接口文档与接口统计
+
+服务内置 OpenAPI 3 文档（springdoc 1.7），**免签名**即可打开：
+
+| 入口 | 用途 |
+| --- | --- |
+| <http://127.0.0.1:9901/swagger-ui.html> | Swagger UI，可按模块折叠、直接 Try it out |
+| <http://127.0.0.1:9901/v3/api-docs> | OpenAPI 3.0 JSON（含 `x-api-total` / `x-api-by-method` / `x-api-by-group`） |
+| <http://127.0.0.1:9901/openapi/stats> | 接口统计：总数、路径数、按方法 / 模块 / 控制器分组 |
+| <http://127.0.0.1:9901/openapi/stats?detail=true> | 同上，附带每条接口的方法、路径、控制器 |
+
+统计口径由 `RequestMappingHandlerMapping` 实时计算（`ApiStatistics`），**不是手写清单**：
+一个 handler 映射多个方法或路径就按组合计数，`/v3`、`/swagger-ui`、`/webjars`、`/error`
+不计入业务接口。当前本地工作区实测：
+
+```
+接口总数 239 个，覆盖 226 个路径（ANY 4 / DELETE 1 / GET 109 / POST 125）
+/cms/agent 78 · /cms/ad 34 · /cms/console 22 · /cms/ai 11 · /cms/article 11 · /cms/user 10
+```
+
+Swagger UI 首屏的说明区会显示同一数字，方便回答「一共多少个接口」。
+文档里的 `admin-signature` / `client-sign` 只是把自定义签名头登记成 scheme，
+Swagger 的 Authorize 填不出真实签名，真实调用请走控制台或带签名的脚本。
+
+开关：`cms.openapi.enabled=false` 可整体关闭文档与统计端点。
+
+---
+
 ## 6. 数据说明（必须自己先说，否则被问穿）
 
 本地工作区是**合成的**：32 个站点、640 个活动、覆盖 1341 个自然日，

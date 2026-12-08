@@ -32,7 +32,11 @@ public class AfsConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(authInterceptor).excludePathPatterns("/api/**").order(1);
+        // Swagger / OpenAPI 文档与接口统计不走签名校验，否则浏览器无法打开 /swagger-ui.html。
+        registry.addInterceptor(authInterceptor)
+                .excludePathPatterns("/api/**", "/v3/api-docs/**", "/v3/api-docs",
+                        "/swagger-ui/**", "/swagger-ui.html", "/webjars/**", "/openapi/**")
+                .order(1);
     }
 
     @Override

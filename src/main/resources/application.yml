@@ -8,3 +8,20 @@ spring:
 mybatis:
   configuration:
     map-underscore-to-camel-case: true
+
+# OpenAPI 3 / Swagger UI。默认只在本机访问；关闭方式：cms.openapi.enabled=false
+cms:
+  openapi:
+    enabled: true
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    url: /v3/api-docs
+    operations-sorter: alpha
+    tags-sorter: alpha
+    try-it-out-enabled: true
+    display-request-duration: true
+  default-produces-media-type: application/json
+  paths-to-match: /cms/**,/api/**,/open/**
