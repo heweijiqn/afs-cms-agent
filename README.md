@@ -2,8 +2,8 @@
 
 > **一句话**：一个能本地一键跑起来、把「AI 建议」变成「可验证、可拦截、可审计的投放方案」的广告投放中台。
 >
-> **不是 Demo 的证据**：43 个单元/集成测试全绿、72 项接口冒烟、41 项无头浏览器 UI 巡检、16 项 AI 平台自检；本地工作区已真实跑过 **78 次优化运行、461 个节点执行、
-> 395 次工具调用、127 万 token**；库里 **640 个活动**的真实数据。
+> **不是 Demo 的证据**：44 个单元/集成测试全绿、72 项接口冒烟、41 项无头浏览器 UI 巡检、16 项 AI 平台自检；本地工作区已真实跑过 **79 次优化运行、561 个节点执行、
+> 412 次工具调用、150 万 token**；库里 **508 个活动**的真实数据（每站 11–20 个、在投 4–10 个不等）。
 >
 > Java 17 · Spring Boot 2.7 · MyBatis · LangGraph4j 1.5.14 · LangChain4j 1.0.1 · H2 / MySQL · React 18 + TypeScript
 >
@@ -47,7 +47,7 @@ flowchart TB
     end
 
     subgraph DATA["数据层（63 张表）"]
-        H2["H2 文件库：32 站点 / 640 活动<br/>27,124 行报表 / 1,341 个自然日"]
+        H2["H2 文件库：32 站点 / 508 活动<br/>20,186 行报表 / 1,377 个自然日"]
         MY["MySQL（生产 profile）"]
         LK["distributed_lock（DB 行锁）"]
     end
@@ -81,11 +81,11 @@ flowchart TB
 
 | 项 | 值 |
 | --- | --- |
-| 活动 | **640**（PASS 256 / ARCHIVE 320 / AUDITING 32 / REJECT 32） |
-| 站点 | **32**（每站一个独立垂类，每站 20 个投放位） |
-| 报表 | 27,124 行，覆盖 1,341 个自然日（2023-03 起） |
-| 文章 / 规则 / 渠道配置 | 842 / 12 / 672 |
-| 历史运行 | 78 次优化运行（25 待审批）、461 次节点执行、127 万 token |
+| 活动 | **508**（PASS 239 / ARCHIVE 231 / AUDITING 22 / REJECT 16）；每站 11–20 个，分布不均 |
+| 站点 | **32**（每站一个独立垂类；账号最多 20 个投放位，实际在册 11–20 个活动、在投 4–10 个） |
+| 报表 | **20,186** 行，覆盖 1,377 个自然日（2023-03-15 起）；最近一周每天 199–233 行不等（有停投日） |
+| 文章 / 规则 / 渠道配置 | 710 / 12 / 672 |
+| 历史运行 | 79 次优化运行（25 待审批）、561 次节点执行、412 次工具调用、150 万 token |
 | 数据来源 | 工作区数据为**程序生成的种子数据**（`PlatformEconomics` 决定性生成，非平台回传）；`WorkspaceDataTopUp` 在启动时与每 6 小时把在投活动的日报补齐到当天 |
 
 ---
@@ -97,12 +97,12 @@ flowchart TB
 
 | 能力 | 实现 | 实测 |
 | --- | --- | --- |
-| RAG 检索 | `RagService`：文章/反馈/文案分块（520 字符、80 重叠）→ 本地 384 维 embedding → **pgvector HNSW**（可切 `memory` 进程内余弦） | 3041 chunks / 1725 文档，重建 **1.5s**（批插入前 33s） |
+| RAG 检索 | `RagService`：文章/反馈/文案分块（520 字符、80 重叠）→ 本地 384 维 embedding → **pgvector HNSW**（可切 `memory` 进程内余弦） | 2484 chunks / 1461 文档，重建 **1.7s**（批插入前 33s） |
 | 混合检索 | `0.58×余弦 + 0.42×关键词命中`（精确词候选 + 标题评分 + 停用词过滤），中文提问经词表改写后跨语言召回 | 评测答案召回 **1.0**、检索召回 **1.0**、hit@3 **1.0** |
 | 引用溯源 | 每条回答返回 `docType/docId/title/chunkIndex/snippet` | 回答固定带 5 条引用 |
 | 语义缓存 | `SemanticCache`：相似度 ≥0.93 复用答案，TTL 7 天，统计省下的 token | 同一问题 **3452ms → 43ms** |
 | Prompt 注册表 | `PromptRegistry`：key + 版本 + 变量，单一 active 版本可灰度/回滚 | 6 个模板，`/cms/ai/prompts` 可查 |
-| 离线评测 | `AiEvalService`：黄金集 8 条（含 2 条应拒答），4 路并行，指标含通过率/召回/检索召回/延迟/缓存命中/降级率 | **8/8 通过，召回 1.0，约 28s** |
+| 离线评测 | `AiEvalService`：黄金集 8 条（含 2 条应拒答），4 路并行，指标含通过率/召回/检索召回/延迟/缓存命中/降级率 | **8/8 通过，召回 1.0**（模型快时约 28s） |
 | 异步任务队列 | `AiJobQueue`：QUEUED/RUNNING/SUCCEEDED/DEAD + 指数退避 + 幂等键 | 索引重建走队列，重启可恢复 |
 
 一句话验收：
@@ -175,7 +175,7 @@ python tools\qa\ai_platform_check.py
 - 断连/超时/异常三处都挂清理，发送失败自动剔除，避免 emitter 泄漏；
 - 一次运行结束发 `done`；汇总接口给出节点级平均耗时与 token 分布。
 
-> 这些不是设计图上的功能：库里已经有 **461 条节点轨迹、127 万 token** 的真实记录。
+> 这些不是设计图上的功能：库里已经有 **561 条节点轨迹、150 万 token** 的真实记录。
 
 ---
 
@@ -225,9 +225,11 @@ OpenAPI 的 `servers` 与 `x-swagger-ui-url` / `x-api-docs-url` / `x-api-stats-u
 
 ## 6. 数据说明（必须自己先说，否则被问穿）
 
-本地工作区是**合成的**：32 个站点、640 个活动、覆盖 1361 个自然日（2023-03-26 ~ 2026-12-15），
+本地工作区是**合成的**：32 个站点、508 个活动、覆盖 1377 个自然日（2023-03-15 ~ 2026-12-15），
 按垂类分配市场梯队（US/GB/CA/AU 为主，Tier-3 只给内容套利类站点），
-每站有独立质量指数影响 CPM/CTR 基线，日曲线带周内季节性、预算节奏、素材衰减。
+每站有独立质量指数影响 CPM/CTR 基线，日曲线带周内季节性、预算节奏、素材衰减；
+各站活动数（11–20）、在投数（4–10）、审核/驳回数、投放窗口、周末停投与随机无投递日都不相同，
+因此活动总数（508）、在投总数（239）、每日报表行数（约 200–233）都不是整数倍或固定值。
 
 它的用途是**验证系统在规模与分布上的行为**（护栏拦截、报表聚合正确性、迁移幂等），
 **不是**证明真实投放效果。简历与面试中不要把合成 ROAS 写成业务成果。
@@ -238,12 +240,12 @@ OpenAPI 的 `servers` 与 `x-swagger-ui-url` / `x-api-docs-url` / `x-api-stats-u
 
 1. **起服务**：`Start-LocalCms.vbs` → `http://127.0.0.1:9901/console`
    （登录：`local-admin` + `data/local-admin.key` 内容作为签名密钥）
-2. **看规模**：运营总览 → 32 站点 / 640 活动 / 近 30 天消耗与 ROAS
+2. **看规模**：运营总览 → 32 站点 / 508 活动 / 近 30 天消耗与 ROAS
 3. **跑一次优化**：选一个亏损活动 → 发起分析 → 右侧看节点逐个亮起
    （`intake_context` → `strategy_planner` → `tool_executor` → `guardrail_critic`）
 4. **看护栏**：把预算幅度填成 50% → 提交 → 观察被 `guardrail_critic` 拦下并要求重规划
 5. **看审批**：通过后进审批队列 → 切 reviewer → 审批 → 台账记录实际变动
-6. **看遥测**：系统运维 → 节点耗时 / token / 工具调用排行（当前 461 条轨迹）
+6. **看遥测**：系统运维 → 节点耗时 / token / 工具调用排行（当前 561 条轨迹）
 
 > 环境不允许起服务时，直接打开 `AdOptimizationGraph.java:150-206` 讲图拓扑，
 > 打开 `AgentSafetyPolicyService.java:111-132` 讲四道闸——**读代码比看 UI 更有说服力**。
@@ -279,7 +281,7 @@ OpenAPI 的 `servers` 与 `x-swagger-ui-url` / `x-api-docs-url` / `x-api-stats-u
 | 没有真实线上流量做 A/B | 合成数据只能验证正确性，效果验证需影子流量 |
 | 新客户端已切 HMAC-SHA256；旧 `admin-signature`（MD5）仍被接受以兼容存量；nonce 是单机内存态 | 下一版可强制 v2；多实例部署时 nonce 迁 Redis |
 | 服务守护是登录会话内的计划任务（未登录/关机不巡检）；备份为每日 03:30 本机任务 | 真正无人值守需 Windows 服务 + Docker 服务化；异地备份 |
-| 列表接口硬上限 250，640 活动需分页/筛选 | 前端做服务端分页，或加只读导出通道 |
+| 列表接口硬上限 250，508 活动需分页/筛选 | 前端做服务端分页，或加只读导出通道 |
 ---
 
 ## 9.5 前端设计系统
@@ -318,7 +320,7 @@ OpenAPI 的 `servers` 与 `x-swagger-ui-url` / `x-api-docs-url` / `x-api-stats-u
 | 建表脚本 | `classpath:db/mysql/*.sql`，由 `tools/generate-mysql-ddl.py` 从 H2 schema 生成（`--check` 校验新鲜度）：`CLOB→LONGTEXT`、`IDENTITY→AUTO_INCREMENT`、`TIMESTAMP WITH TIME ZONE→DATETIME`、`ALTER COLUMN→MODIFY COLUMN` |
 | SQL 方言 | `DialectJdbcTemplate` 把 32 处 `MERGE INTO ... KEY(...)` 改写为 `INSERT ... ON DUPLICATE KEY UPDATE`；`RewritingDataSource` 在 MySQL 上把 `CAST(... AS VARCHAR)` 改为 `CHAR` |
 | 幂等 | `spring.sql.init.continue-on-error: true`；种子数据 `platform-case-data.sql` 改为 `DELETE + INSERT`，不再使用 H2 专有 `MERGE ... USING` |
-| 一致性验证 | 71 张表 / 33 张核心表行数与列集合对齐（`tools/check-db-parity.ps1`）；MySQL 端到端 72/72 冒烟、41/41 UI 巡检、43 个单测、16/16 AI 平台自检 |
+| 一致性验证 | 71 张表 / 32 张核心表行数与列集合对齐（`tools/check-db-parity.ps1`）；MySQL 端到端 72/72 冒烟、41/41 UI 巡检、44 个单测、16/16 AI 平台自检 |
 
 启动方式：
 
