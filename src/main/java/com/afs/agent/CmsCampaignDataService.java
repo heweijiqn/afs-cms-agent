@@ -61,7 +61,7 @@ class CmsCampaignDataService {
 
     /** Lists campaigns available for 1-click AI optimization or Copilot search. */
     List<CampaignSummary> listCampaigns(String query, String platform, int limit) {
-        int safeLimit = Math.max(1, Math.min(limit <= 0 ? 30 : limit, 250));
+        int safeLimit = Math.max(1, Math.min(limit <= 0 ? 30 : limit, 1000));
         if (!localWorkspace) {
             return scenarios.campaigns().stream()
                     .map(this::fromScenario)

@@ -90,8 +90,18 @@ class AdOpsInsightsService {
         return cached(key, 300_000L, () -> computeFunnelAndMatrix(platform));
     }
 
+
+    /** Funnel and pacing cover every live campaign, not an arbitrary top-200 slice. */
+    private List<CmsCampaignDataService.CampaignSummary> activeCampaigns(String platform) {
+        List<CmsCampaignDataService.CampaignSummary> all = cmsData.listCampaigns("", platform, 1000);
+        List<CmsCampaignDataService.CampaignSummary> active = all.stream()
+                .filter(c -> "PASS".equalsIgnoreCase(c.state()))
+                .toList();
+        return active.isEmpty() ? all : active;
+    }
+
     private Map<String, Object> computeFunnelAndMatrix(String platform) {
-        List<CmsCampaignDataService.CampaignSummary> campaigns = cmsData.listCampaigns("", platform, 200);
+        List<CmsCampaignDataService.CampaignSummary> campaigns = activeCampaigns(platform);
         long totalImpressions = 0L;
         long totalClicks = 0L;
         long totalConversions = 0L;
@@ -253,7 +263,7 @@ class AdOpsInsightsService {
     }
 
     private Map<String, Object> computeBudgetPacing(String platform) {
-        List<CmsCampaignDataService.CampaignSummary> campaigns = cmsData.listCampaigns("", platform, 200);
+        List<CmsCampaignDataService.CampaignSummary> campaigns = activeCampaigns(platform);
         int currentHour = LocalTime.now().getHour();
         double dayProgress = Math.max(0.18, Math.min(0.95, (currentHour + 0.5) / 24.0));
 
