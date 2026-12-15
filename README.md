@@ -2,7 +2,7 @@
 
 > **一句话**：一个能本地一键跑起来、把「AI 建议」变成「可验证、可拦截、可审计的投放方案」的广告投放中台。
 >
-> **不是 Demo 的证据**：31 个测试用例全绿；本地工作区已真实跑过 **78 次优化运行、461 个节点执行、
+> **不是 Demo 的证据**：43 个单元/集成测试全绿、72 项接口冒烟、41 项无头浏览器 UI 巡检、16 项 AI 平台自检；本地工作区已真实跑过 **78 次优化运行、461 个节点执行、
 > 395 次工具调用、127 万 token**；库里 **640 个活动**的真实数据。
 >
 > Java 17 · Spring Boot 2.7 · MyBatis · LangGraph4j 1.5.14 · LangChain4j 1.0.1 · H2 / MySQL · React 18 + TypeScript
@@ -86,22 +86,23 @@ flowchart TB
 | 报表 | 27,124 行，覆盖 1,341 个自然日（2023-03 起） |
 | 文章 / 规则 / 渠道配置 | 842 / 12 / 672 |
 | 历史运行 | 78 次优化运行（25 待审批）、461 次节点执行、127 万 token |
-| 数据保鲜 | `WorkspaceDataTopUp` 启动时 + 每 6 小时补齐「仍在投放」活动的缺失日期，并按日数据重算花费/收入/ROAS；因此「近 7 天」永远以今天结束（当前数据截至 2026-12-03） |
+| 数据来源 | 工作区数据为**程序生成的种子数据**（`PlatformEconomics` 决定性生成，非平台回传）；`WorkspaceDataTopUp` 在启动时与每 6 小时把在投活动的日报补齐到当天 |
 
 ---
 
 ## 3.5 AI 平台层：RAG / Prompt 版本 / 语义缓存 / 异步队列
 
-除了 Agent 编排，仓库还带一层可独立验收的 AI 工程能力（表结构见 `src/main/resources/ai/schema.sql`）：
+除了 Agent 编排，仓库还带一层可独立验收的 AI 工程能力（表结构见 `src/main/resources/ai/schema.sql`）。
+控制台 `#ai` 页面（`frontend/src/modules/ai-platform.ts`）把检索问答、索引重建、语义缓存、队列和评测结果都暴露出来，不再只靠接口验收：
 
 | 能力 | 实现 | 实测 |
 | --- | --- | --- |
-| RAG 检索 | `RagService`：文章/反馈/文案分块（520 字符、80 重叠）→ 本地 384 维 embedding → H2 存储 | 3041 chunks / 1725 文档，建索引 **0.9–1.9s** |
-| 混合检索 | `0.72×余弦 + 0.28×关键词命中`，中文提问经词表改写后跨语言召回 | 评测平均关键词召回 **0.94** |
+| RAG 检索 | `RagService`：文章/反馈/文案分块（520 字符、80 重叠）→ 本地 384 维 embedding → **pgvector HNSW**（可切 `memory` 进程内余弦） | 3041 chunks / 1725 文档，重建 **1.5s**（批插入前 33s） |
+| 混合检索 | `0.58×余弦 + 0.42×关键词命中`（精确词候选 + 标题评分 + 停用词过滤），中文提问经词表改写后跨语言召回 | 评测答案召回 **1.0**、检索召回 **1.0**、hit@3 **1.0** |
 | 引用溯源 | 每条回答返回 `docType/docId/title/chunkIndex/snippet` | 回答固定带 5 条引用 |
 | 语义缓存 | `SemanticCache`：相似度 ≥0.93 复用答案，TTL 7 天，统计省下的 token | 同一问题 **3452ms → 43ms** |
 | Prompt 注册表 | `PromptRegistry`：key + 版本 + 变量，单一 active 版本可灰度/回滚 | 6 个模板，`/cms/ai/prompts` 可查 |
-| 离线评测 | `AiEvalService`：黄金集 8 条（含 2 条应拒答），指标含通过率/召回/延迟/缓存命中 | **7/8 通过，召回 0.938，平均 3.9s** |
+| 离线评测 | `AiEvalService`：黄金集 8 条（含 2 条应拒答），4 路并行，指标含通过率/召回/检索召回/延迟/缓存命中/降级率 | **8/8 通过，召回 1.0，约 28s** |
 | 异步任务队列 | `AiJobQueue`：QUEUED/RUNNING/SUCCEEDED/DEAD + 指数退避 + 幂等键 | 索引重建走队列，重启可恢复 |
 
 一句话验收：
@@ -214,6 +215,9 @@ python tools\qa\ai_platform_check.py
 Swagger UI 首屏的说明区会显示同一数字，方便回答「一共多少个接口」。
 文档里的 `admin-signature` / `client-sign` 只是把自定义签名头登记成 scheme，
 Swagger 的 Authorize 填不出真实签名，真实调用请走控制台或带签名的脚本。
+OpenAPI 的 `servers` 与 `x-swagger-ui-url` / `x-api-docs-url` / `x-api-stats-url`
+会声明完整地址；本地默认 `http://127.0.0.1:9901`，部署到其他域名时设置
+`AFS_OPENAPI_SERVER_URL=https://你的域名` 即可。
 
 开关：`cms.openapi.enabled=false` 可整体关闭文档与统计端点。
 
@@ -221,7 +225,7 @@ Swagger 的 Authorize 填不出真实签名，真实调用请走控制台或带�
 
 ## 6. 数据说明（必须自己先说，否则被问穿）
 
-本地工作区是**合成的**：32 个站点、640 个活动、覆盖 1341 个自然日，
+本地工作区是**合成的**：32 个站点、640 个活动、覆盖 1361 个自然日（2023-03-26 ~ 2026-12-15），
 按垂类分配市场梯队（US/GB/CA/AU 为主，Tier-3 只给内容套利类站点），
 每站有独立质量指数影响 CPM/CTR 基线，日曲线带周内季节性、预算节奏、素材衰减。
 
@@ -268,12 +272,13 @@ Swagger 的 Authorize 填不出真实签名，真实调用请走控制台或带�
 
 | 局限 | 下一步 |
 | --- | --- |
-| 向量检索是 H2 + 内存余弦，适合十万级 chunk | 超过后切 pgvector / Milvus，接口已隔离在 `RagService` |
+| 向量检索已切 pgvector HNSW；memory 后端仍是全量余弦，适合十万级 chunk | 超过百万级切 Milvus / Qdrant，接口已隔离在 `VectorStore` |
 | 本地 embedding 语义弱于专业向量模型，中文检索靠词表改写 | 接入 text-embedding-3 / bge 后去掉词表兜底 |
 | 检查点是整图快照，`state_json` 会随节点增多膨胀 | 改为按节点存 delta + 定期 compaction |
 | `evidenceRefs` 是弱约束（提示词 + 人工复核） | 代码级校验：引用必须命中工具返回，否则降级 HOLD |
 | 没有真实线上流量做 A/B | 合成数据只能验证正确性，效果验证需影子流量 |
-| 签名沿用 MD5（存量契约），nonce 是单机内存态 | 新接口切 HMAC-SHA256，nonce 迁 Redis |
+| 新客户端已切 HMAC-SHA256；旧 `admin-signature`（MD5）仍被接受以兼容存量；nonce 是单机内存态 | 下一版可强制 v2；多实例部署时 nonce 迁 Redis |
+| 服务守护是登录会话内的计划任务（未登录/关机不巡检）；备份为每日 03:30 本机任务 | 真正无人值守需 Windows 服务 + Docker 服务化；异地备份 |
 | 列表接口硬上限 250，640 活动需分页/筛选 | 前端做服务端分页，或加只读导出通道 |
 ---
 
@@ -297,6 +302,57 @@ Swagger 的 Authorize 填不出真实签名，真实调用请走控制台或带�
 - **不牺牲可用性**：键盘聚焦环 2px + 2px offset，颜色对比度按 WCAG AA 校准。
 
 改颜色或字号只需要动 `tokens.css`，不必翻 700 行组件样式。
+
+---
+
+## 9.6 存储与向量库：H2 / MySQL 8 + pgvector
+
+当前运行形态（2026-12-15 实测）：**MySQL 8.0.46 业务库 + pgvector 1.0.0 向量库**，应用以
+`--spring.profiles.active=local-cms,mysql` 启动；H2 2.1.212 保留为单机模式与回退路径。
+
+| 部分 | 实现方式 |
+| --- | --- |
+| 业务库 | MySQL 8（容器 `afs-mysql`，端口 3307，数据 `D:\data\mysql`）或 H2 文件（`data\cms-local.mv.db`） |
+| 向量库 | PostgreSQL 16 + pgvector（容器 `afs-pgvector`，端口 5433，数据 `D:\data\pgvector`，**HNSW** `vector_cosine_ops`） |
+| 向量后端切换 | `afs.rag.vector-store=pgvector`（默认）或 `memory`（进程内余弦，零依赖） |
+| 建表脚本 | `classpath:db/mysql/*.sql`，由 `tools/generate-mysql-ddl.py` 从 H2 schema 生成（`--check` 校验新鲜度）：`CLOB→LONGTEXT`、`IDENTITY→AUTO_INCREMENT`、`TIMESTAMP WITH TIME ZONE→DATETIME`、`ALTER COLUMN→MODIFY COLUMN` |
+| SQL 方言 | `DialectJdbcTemplate` 把 32 处 `MERGE INTO ... KEY(...)` 改写为 `INSERT ... ON DUPLICATE KEY UPDATE`；`RewritingDataSource` 在 MySQL 上把 `CAST(... AS VARCHAR)` 改为 `CHAR` |
+| 幂等 | `spring.sql.init.continue-on-error: true`；种子数据 `platform-case-data.sql` 改为 `DELETE + INSERT`，不再使用 H2 专有 `MERGE ... USING` |
+| 一致性验证 | 71 张表 / 33 张核心表行数与列集合对齐（`tools/check-db-parity.ps1`）；MySQL 端到端 72/72 冒烟、41/41 UI 巡检、43 个单测、16/16 AI 平台自检 |
+
+启动方式：
+
+```powershell
+wscript.exe Start-LocalCms-MySql.vbs   # 自动拉起 afs-mysql / afs-pgvector 并等待就绪
+wscript.exe Start-LocalCms.vbs         # H2 单机模式（强制 memory 向量后端）
+```
+
+> 测试隔离：`local-cms` profile 的集成测试改为内存 H2 + `afs.rag.vector-store=memory`，
+> `VectorStoreConfiguration` 也会对 `jdbc:h2:mem` 强制走内存后端——此前测试会连到真实 PG 并清空 `rag_chunk`。
+
+凭据与运维：
+
+- 数据库密码不写在脚本/配置里：`Start-LocalCms-MySql.vbs`、备份/同步脚本统一读取 `.env.local`
+  （git-ignored，模板见 `.env.example`）；本机 MySQL/PG 密码已轮换为随机值。
+- `tools/watchdog.ps1` 由计划任务 `AFS-CMS-Watchdog` 登录时启动，60 秒巡检 Docker Desktop、两个容器和
+  9901 健康检查，异常时自动重启；`tools/install-autostart.ps1` 可重复安装/卸载（`-Uninstall`）。
+- `tools/backup-databases.ps1` + 计划任务 `AFS-CMS-Backup`（每日 03:30）：MySQL 压缩 dump、
+  pgvector `pg_dump -Fc`、H2 快照 + SHA256 清单，保留 14 份，输出在 `D:\backups\afs-cms\`。
+- 新客户端默认使用 HMAC-SHA256 请求签名（`admin-signature-v2`），旧 MD5 契约保留；签名比较为常量时间，
+  nonce 12 分钟防重放。
+
+### RAG 向量存哪
+
+检索向量有两份，各司其职：
+
+| 位置 | 表 | 用途 |
+| --- | --- | --- |
+| PostgreSQL（pgvector） | `rag_chunk`：`embedding vector(384)` + HNSW 索引 | 默认检索后端，`<=>` 余弦距离 ANN 查询 |
+| 业务库（MySQL/H2） | `ai_rag_chunk`：切片正文 + `embedding VARCHAR(8192)` | 全量副本；PG 不可用时自动回退为进程内扫描；建索引时双写 |
+| 业务库 | `ai_prompt_template` / `ai_semantic_cache` / `ai_job` / `ai_eval_*` / `ai_index_meta` | 提示词版本、语义缓存（相似度 ≥0.93，TTL 7 天）、异步队列、评测、指纹与重建时间 |
+
+重建索引时：业务库批量写入（每 500 行一批）→ pgvector 事务内 `TRUNCATE + 批量 INSERT` → 清空语义缓存；
+任一后端写失败不会阻塞启动，检索自动回退。
 
 ---
 
@@ -341,6 +397,8 @@ java -jar target/afs-cms.jar --spring.profiles.active=agent-sim
 ---
 
 ## 更多文档
+
+- [AUDIT-2026-12-15.md](./docs/AUDIT-2026-12-15.md)：2026-12-15 性能与质量审计（瓶颈定位、修复前后实测、遗留项）
 
 - [简历版说明.md](./简历版说明.md)：与本页同源的单文件版项目说明（简历附件 / 作品集用）。
 - [使用手册.md](./使用手册.md)：本地管理台功能导航、常用投放流程、智能体使用指南与常见问题。
