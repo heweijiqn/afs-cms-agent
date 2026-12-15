@@ -29,11 +29,17 @@ public class OpenApiConfig {
 
     @Bean
     OpenAPI afsOpenApi(@Value("${cms.openapi.server-url:}") String serverUrl) {
+        String baseUrl = normalizedServerUrl(serverUrl);
         Info info = new Info()
                 .title("AFS 投放管理接口")
                 .version("1.0.0")
                 .description("""
                         广告投放 CMS、开放数据 API 与智能体工作台的 HTTP 接口。
+
+                        **文档地址**
+                        - Swagger UI：%s
+                        - OpenAPI JSON：%s
+                        - 接口总数：%s
 
                         **鉴权**
                         - `/cms/**`：需 `admin-console`、`admin-name`、`admin-nonce`、`admin-timestamp`、
@@ -43,10 +49,16 @@ public class OpenApiConfig {
 
                         **签名算法**：`MD5( 路径[?查询串] & 方法 & 按名称升序的 admin-* 头 & 密钥 & )`，
                         结果为小写十六进制。密钥取自 `data/local-admin.key`（管理台）或应用密钥（开放接口）。
-                        """)
+                        """.formatted(
+                        urlFor(baseUrl, "/swagger-ui.html"),
+                        urlFor(baseUrl, "/v3/api-docs"),
+                        urlFor(baseUrl, "/openapi/stats")))
                 .contact(new Contact().name("AFS Media"));
         OpenAPI openApi = new OpenAPI().info(info)
-                .servers(List.of(new Server().url(serverUrl == null || serverUrl.isBlank() ? "/" : serverUrl.strip())));
+                .servers(List.of(new Server().url(baseUrl).description("AFS API 基础地址")));
+        openApi.addExtension("x-swagger-ui-url", urlFor(baseUrl, "/swagger-ui.html"));
+        openApi.addExtension("x-api-docs-url", urlFor(baseUrl, "/v3/api-docs"));
+        openApi.addExtension("x-api-stats-url", urlFor(baseUrl, "/openapi/stats"));
         openApi.setComponents(new Components()
                 .addSecuritySchemes(CONSOLE_SCHEME, signatureScheme("admin-signature",
                         "管理控制台签名：MD5(路径&方法&admin-* 头&本机密钥&)，另需 admin-console/admin-name/admin-nonce/admin-timestamp"))
@@ -54,6 +66,19 @@ public class OpenApiConfig {
                         "开放接口签名：MD5(路径&方法&client-* 头&应用密钥&)，另需 client-app/client-nonce/client-timestamp")));
         openApi.addSecurityItem(new SecurityRequirement().addList(CONSOLE_SCHEME));
         return openApi;
+    }
+
+    private String normalizedServerUrl(String serverUrl) {
+        if (serverUrl == null || serverUrl.isBlank()) return "/";
+        String normalized = serverUrl.strip();
+        while (normalized.length() > 1 && normalized.endsWith("/")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        return normalized;
+    }
+
+    private String urlFor(String baseUrl, String path) {
+        return "/".equals(baseUrl) ? path : baseUrl + path;
     }
 
     /**

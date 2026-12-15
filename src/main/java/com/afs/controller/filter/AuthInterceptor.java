@@ -16,6 +16,7 @@ import org.springframework.web.servlet.HandlerInterceptor;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Enumeration;
@@ -23,6 +24,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.security.MessageDigest;
+import java.util.Locale;
 
 @Slf4j
 @Component
@@ -101,8 +106,12 @@ public class AuthInterceptor implements HandlerInterceptor {
         String timestamp = request.getHeader(Consts.HeaderTimestamp);
         String nonce = request.getHeader(Consts.HeaderNonce);
         String sigClient = request.getHeader(Consts.HeaderSignature);
+        String sigV2 = request.getHeader(Consts.HeaderSignatureV2);
 
-        if (StringUtils.isBlank(sigClient) || StringUtils.isBlank(nonce)) {
+        if (StringUtils.isBlank(sigClient) && StringUtils.isBlank(sigV2)) {
+            return false;
+        }
+        if (StringUtils.isBlank(nonce)) {
             return false;
         }
         long _t = NumberUtils.toLong(timestamp);
@@ -120,26 +129,67 @@ public class AuthInterceptor implements HandlerInterceptor {
             String name = it.nextElement();
             String value = request.getHeader(name);
             if (StringUtils.isNotBlank(value) && name.startsWith(Consts.HeaderPrefix)
-                    && !name.equals(Consts.HeaderSignature)) {
+                    && !name.equals(Consts.HeaderSignature)
+                    && !name.equals(Consts.HeaderSignatureV2)) {
                 headerMap.put(name, value);
             }
         }
         String signatureSource = signatureSource(request, headerMap, salt);
-        String sigServer = Coder.from(signatureSource).md5().asHexLower();
-        // 本地 CMS 的密钥文件是唯一凭据来源；兼容已有 H2 库中残留的旧密码。
-        if (!sigServer.equals(sigClient) && localWorkspace && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
-            try {
-                String localKey = Files.readString(Path.of("data", "local-admin.key")).strip();
-                sigServer = Coder.from(signatureSource.replace(salt + "&", localKey + "&")).md5().asHexLower();
-            } catch (Exception ignored) {
-                // 继续按正常签名失败处理
+        boolean accepted;
+        if (StringUtils.isNotBlank(sigV2)) {
+            // New clients: HMAC-SHA256 over the same canonical string, keyed by the account secret.
+            accepted = hmacMatches(signatureSource, salt, sigV2);
+            if (!accepted && localWorkspace && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
+                accepted = hmacMatches(signatureSource.replace(salt + "&", localKey() + "&"), localKey(), sigV2);
+            }
+        } else {
+            String sigServer = Coder.from(signatureSource).md5().asHexLower();
+            // 本地 CMS 的密钥文件是唯一凭据来源；兼容已有 H2 库中残留的旧密码。
+            accepted = constantTimeEquals(sigServer, sigClient);
+            if (!accepted && localWorkspace && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
+                try {
+                    String localKey = localKey();
+                    String fallbackSource = signatureSource.replace(salt + "&", localKey + "&");
+                    accepted = constantTimeEquals(Coder.from(fallbackSource).md5().asHexLower(), sigClient);
+                } catch (Exception ignored) {
+                    // 继续按正常签名失败处理
+                }
             }
         }
-        if (!sigServer.equals(sigClient)) {
+        if (!accepted) {
             log.warn("Invalid CMS request signature for {}", request.getRequestURI());
             return false;
         }
         return acceptNonce(nonce, now);
+    }
+
+    private String localKey() {
+        try {
+            return Files.readString(Path.of("data", "local-admin.key")).strip();
+        } catch (Exception missing) {
+            return "";
+        }
+    }
+
+    /** Constant-time comparison for hex signatures (avoids timing leaks on the MD5 fallback). */
+    private static boolean constantTimeEquals(String expected, String claimed) {
+        if (expected == null || claimed == null) return false;
+        return MessageDigest.isEqual(expected.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.US_ASCII),
+                claimed.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.US_ASCII));
+    }
+
+    private static boolean hmacMatches(String source, String key, String claimed) {
+        if (key == null || key.isEmpty() || claimed == null || claimed.isBlank()) return false;
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] digest = mac.doFinal(source.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte value : digest) hex.append(String.format("%02x", value));
+            return constantTimeEquals(hex.toString(), claimed.strip());
+        } catch (Exception failure) {
+            return false;
+        }
     }
 
     private String signatureSource(HttpServletRequest request, TreeMap<String, String> headers, String salt) {

@@ -857,3 +857,38 @@ pre {
     align-items: flex-start;
   }
 }
+
+/* ------------------------------------------------------------ AI 能力中心 */
+
+.ai-answer {
+  margin-top: 14px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-sunken);
+}
+
+.ai-answer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  color: var(--text-faint);
+}
+
+.ai-answer .analysis-text {
+  margin-top: 6px;
+}
+
+.ai-citations-title {
+  margin: 14px 0 8px;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+#ai-action-result .placeholder,
+#ai-answer > .placeholder {
+  margin-top: 12px;
+}

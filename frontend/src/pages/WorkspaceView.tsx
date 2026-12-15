@@ -4,6 +4,7 @@ import { accountName } from "../modules/api";
 import { closeDialog, toast } from "../modules/ui";
 import { overview, reports, collection, releaseChart } from "../modules/cms";
 import { agent, refreshRuns } from "../modules/agent";
+import { aiPlatform } from "../modules/ai-platform";
 import { catalog } from "../modules/catalog";
 import { workbench } from "../modules/business";
 import { archiveReport } from "../modules/archive";
@@ -81,6 +82,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         workbench(main, context, "reports");
       } else if (route === "agent") {
         await agent(main, context, isCurrent, onRequestLogin);
+      } else if (route === "ai") {
+        await aiPlatform(main, context, isCurrent);
       } else {
         await collection(main, context, route, isCurrent);
       }

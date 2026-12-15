@@ -12,8 +12,12 @@ CREATE TABLE IF NOT EXISTS public_ad_case_metric (
 );
 
 -- Platform disclosures. A change_pct value of 35 means a 35% increase over the comparison group.
-MERGE INTO public_ad_case_metric AS stored
-USING (VALUES
+-- Delete + insert instead of H2-only MERGE ... USING so the same script runs on H2 and MySQL.
+DELETE FROM public_ad_case_metric;
+INSERT INTO public_ad_case_metric
+    (case_id, platform, advertiser, measurement_scope, metric_code, metric_name,
+     metric_value, metric_unit, source_url)
+VALUES
     ('google-loci', 'Google Ads', 'LØCI', '2023 年整体投放', 'roas', 'ROAS', 5.0000, 'ratio',
      'https://business.google.com/uk/resources/success-stories/loci/'),
     ('tiktok-rinascimento', 'TikTok Ads', 'Rinascimento', 'Smart+ Catalog Ads 电商转化', 'roas', 'ROAS', 15.0000, 'ratio',
@@ -29,12 +33,4 @@ USING (VALUES
     ('taboola-renault', 'Taboola', 'Renault Australia', '对比另一家原生广告服务商', 'cpa_change', 'CPA 变化', -51.0000, 'change_pct',
      'https://www.taboola.com/resources/case-studies/renault-australia'),
     ('taboola-renault', 'Taboola', 'Renault Australia', '对比另一家原生广告服务商', 'cpc_change', 'CPC 变化', -16.0000, 'change_pct',
-     'https://www.taboola.com/resources/case-studies/renault-australia')
-) AS disclosed(case_id, platform, advertiser, measurement_scope, metric_code, metric_name, metric_value, metric_unit, source_url)
-ON stored.case_id = disclosed.case_id AND stored.metric_code = disclosed.metric_code
-WHEN MATCHED THEN UPDATE SET advertiser = disclosed.advertiser,
-    measurement_scope = disclosed.measurement_scope, metric_name = disclosed.metric_name
-WHEN NOT MATCHED THEN INSERT
-    (case_id, platform, advertiser, measurement_scope, metric_code, metric_name, metric_value, metric_unit, source_url)
-VALUES (disclosed.case_id, disclosed.platform, disclosed.advertiser, disclosed.measurement_scope,
-        disclosed.metric_code, disclosed.metric_name, disclosed.metric_value, disclosed.metric_unit, disclosed.source_url);
+     'https://www.taboola.com/resources/case-studies/renault-australia');

@@ -7,8 +7,11 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -446,6 +449,144 @@ class CmsCampaignDataService {
         return profile;
     }
 
+
+    record FunnelMetrics(long impressions, long clicks, long conversions,
+                         Map<String, double[]> countries) {}
+
+    /**
+     * Loads funnel inputs for many campaigns in two grouped queries instead of two per campaign.
+     * Each country entry is {@code [spend, impressions, clicks]}. Campaigns that have no platform
+     * rows take the existing per-campaign path so their fallback semantics are preserved.
+     */
+    Map<String, FunnelMetrics> loadFunnelMetrics(List<CampaignSummary> campaigns) {
+        Map<String, FunnelMetrics> result = new LinkedHashMap<>();
+        if (campaigns == null || campaigns.isEmpty()) return result;
+        Map<String, List<CampaignSummary>> byChannel = new LinkedHashMap<>();
+        Map<String, List<CampaignSummary>> byCampaign = new LinkedHashMap<>();
+        Set<String> channels = new LinkedHashSet<>();
+        Set<String> campaignIds = new LinkedHashSet<>();
+        for (CampaignSummary c : campaigns) {
+            if (c.channel() != null && !c.channel().isBlank()) {
+                channels.add(c.channel());
+                byChannel.computeIfAbsent(c.channel(), k -> new ArrayList<>()).add(c);
+            }
+            if (c.campaignId() != null && !c.campaignId().isBlank()) {
+                campaignIds.add(c.campaignId());
+                byCampaign.computeIfAbsent(c.campaignId(), k -> new ArrayList<>()).add(c);
+            }
+        }
+        if (channels.isEmpty() || campaignIds.isEmpty()) {
+            // Nothing to match against; let the caller fall back for every campaign.
+            return result;
+        }
+
+        Map<String, double[]> totals = new LinkedHashMap<>();
+        Map<String, Map<String, double[]>> countries = new LinkedHashMap<>();
+        for (CampaignSummary c : campaigns) {
+            totals.put(c.campaignId(), new double[4]); // spend, impressions, clicks, conversions
+            countries.put(c.campaignId(), new LinkedHashMap<>());
+        }
+
+        List<Object> args = new ArrayList<>();
+        String channelPlaceholders = String.join(",", java.util.Collections.nCopies(channels.size(), "?"));
+        String campaignPlaceholders = String.join(",", java.util.Collections.nCopies(campaignIds.size(), "?"));
+        String platformFilter = " WHERE channel_id IN (" + channelPlaceholders + ") OR campaign_id IN ("
+                + campaignPlaceholders + ")";
+        for (int i = 0; i < 4; i++) {
+            args.addAll(channels);
+            args.addAll(campaignIds);
+        }
+        String platformSql = "SELECT channel_id, campaign_id, country_code, SUM(spend) AS spend,"
+                + " SUM(impressions) AS impressions, SUM(clicks) AS clicks, SUM(conversion) AS conversions"
+                + " FROM ("
+                + " SELECT channel_id, campaign_id, country_code, spend, impressions, clicks, conversion FROM tiktok_data" + platformFilter
+                + " UNION ALL SELECT channel_id, campaign_id, country_code, spend, impressions, clicks, conversion FROM meta_data" + platformFilter
+                + " UNION ALL SELECT channel_id, campaign_id, country_code, spend, impressions, clicks, conversion FROM google_data" + platformFilter
+                + " UNION ALL SELECT channel_id, campaign_id, country_code, spend, impressions, clicks, conversion FROM taboola_data" + platformFilter
+                + ") p GROUP BY channel_id, campaign_id, country_code";
+        try {
+            for (var row : db.queryForList(platformSql, args.toArray())) {
+                Set<String> targets = new LinkedHashSet<>();
+                for (CampaignSummary c : byChannel.getOrDefault(str(row.get("channel_id"), ""), List.of())) {
+                    targets.add(c.campaignId());
+                }
+                for (CampaignSummary c : byCampaign.getOrDefault(str(row.get("campaign_id"), ""), List.of())) {
+                    targets.add(c.campaignId());
+                }
+                if (targets.isEmpty()) continue;
+                String country = firstNonBlank(str(row.get("country_code"), ""), "UNKNOWN");
+                double spend = num(row.get("spend"));
+                double imps = num(row.get("impressions"));
+                double clicks = num(row.get("clicks"));
+                double convs = num(row.get("conversions"));
+                for (String id : targets) {
+                    double[] total = totals.get(id);
+                    if (total == null) continue;
+                    total[0] += spend;
+                    total[1] += imps;
+                    total[2] += clicks;
+                    total[3] += convs;
+                    double[] countryTotals = countries.get(id).computeIfAbsent(country, k -> new double[3]);
+                    countryTotals[0] += spend;
+                    countryTotals[1] += imps;
+                    countryTotals[2] += clicks;
+                }
+            }
+        } catch (Exception failure) {
+            log.warn("Bulk funnel platform aggregation failed, falling back: {}", failure.getMessage());
+            return result;
+        }
+
+        // Countries that only appear on the AdSense side: the per-campaign path adds them with
+        // zero spend/impressions/clicks; keep the country list identical.
+        try {
+            List<Object> revenueArgs = new ArrayList<>(campaignIds);
+            String revenueSql = "SELECT ad_resource_id, country_code, SUM(estimated_earnings) AS revenue"
+                    + " FROM adsense_data WHERE status = 1 AND ad_resource_id IN (" + campaignPlaceholders + ")"
+                    + " GROUP BY ad_resource_id, country_code";
+            for (var row : db.queryForList(revenueSql, revenueArgs.toArray())) {
+                String country = firstNonBlank(str(row.get("country_code"), ""), "UNKNOWN");
+                for (CampaignSummary c : byCampaign.getOrDefault(str(row.get("ad_resource_id"), ""), List.of())) {
+                    Map<String, double[]> map = countries.get(c.campaignId());
+                    if (map != null) map.computeIfAbsent(country, k -> new double[3]);
+                }
+            }
+        } catch (Exception failure) {
+            log.warn("Bulk funnel revenue-country query failed: {}", failure.getMessage());
+        }
+
+        for (CampaignSummary c : campaigns) {
+            double[] total = totals.get(c.campaignId());
+            if (total == null || total[0] <= 0.0) {
+                // No platform spend: preserve the old per-campaign path (evidence may use AdSense
+                // fallback columns, and campaignId/channel resolution may differ).
+                var evidence = loadCampaignEvidence(c.campaignId(), c.site(), c.channel(), null, null);
+                if (evidence == null) continue;
+                long clicks = 0, imps = 0, convs = 0;
+                for (CmsReportSource.Day day : evidence.daily()) {
+                    clicks += day.clicks();
+                    imps += day.impressions();
+                    convs += day.conversions();
+                }
+                Map<String, double[]> countryMap = new LinkedHashMap<>();
+                for (CmsReportSource.Segment segment : evidence.segments()) {
+                    String country = segment.name() == null || segment.name().isBlank() ? "UNKNOWN" : segment.name();
+                    double[] values = countryMap.computeIfAbsent(country, k -> new double[3]);
+                    values[0] += segment.spend() == null ? 0 : segment.spend().doubleValue();
+                    values[1] += segment.impressions();
+                    values[2] += segment.clicks();
+                }
+                result.put(c.campaignId(), new FunnelMetrics(imps, clicks, convs, countryMap));
+                continue;
+            }
+            long clicks = Math.round(total[2]);
+            long imps = Math.max(Math.round(total[1]), clicks);
+            long convs = Math.min(Math.round(total[3]), clicks);
+            result.put(c.campaignId(), new FunnelMetrics(imps, clicks, convs, countries.get(c.campaignId())));
+        }
+        return result;
+    }
+
     /** Country breakdown specifically for the countryBreakdown() tool. */
     List<Map<String, Object>> getCountryBreakdown(String campaignId, String channel, LocalDate start, LocalDate end) {
         if (!localWorkspace) {
@@ -715,7 +856,12 @@ class CmsCampaignDataService {
                 acc.clicks += Math.round(num(row.get("clicks")));
                 acc.conversions += Math.round(num(row.get("conversions")));
             }
-            String channelSuffix = channel == null || channel.isBlank() ? "__NO_CHANNEL__" : "%:" + channel;
+            List<Object> adsenseArgs = new ArrayList<>();
+            String adsensePredicate = adsenseChannelPredicate(campaignId, channel, adsenseArgs);
+            adsenseArgs.add(start == null ? null : start.toString());
+            adsenseArgs.add(start == null ? null : start.toString());
+            adsenseArgs.add(end == null ? null : end.toString());
+            adsenseArgs.add(end == null ? null : end.toString());
             var adsenseRows = db.queryForList("""
                     SELECT `date`, SUM(estimated_earnings) AS revenue,
                            SUM(COALESCE(tt_spend, 0) + COALESCE(tb_spend, 0) + COALESCE(gg_spend, 0) + COALESCE(fb_spend, 0)) AS fallback_spend,
@@ -727,14 +873,11 @@ class CmsCampaignDataService {
                            SUM(COALESCE(clicks, 0)) AS adsense_clicks
                     FROM adsense_data
                     WHERE status = 1
-                      AND (ad_resource_id = ? OR custom_channel_id LIKE ?)
+                      AND """ + adsensePredicate + """
                       AND (? IS NULL OR `date` >= ?) AND (? IS NULL OR `date` <= ?)
                     GROUP BY `date`
                     ORDER BY `date` ASC
-                    """,
-                    campaignId, channelSuffix,
-                    start == null ? null : start.toString(), start == null ? null : start.toString(),
-                    end == null ? null : end.toString(), end == null ? null : end.toString());
+                    """, adsenseArgs.toArray());
             for (var row : adsenseRows) {
                 LocalDate d = parseDate(str(row.get("date"), ""));
                 if (d == null) continue;
@@ -808,17 +951,19 @@ class CmsCampaignDataService {
                 acc.clicks += Math.round(num(row.get("clicks")));
                 acc.conversions += Math.round(num(row.get("conversions")));
             }
-            String channelSuffix = channel == null || channel.isBlank() ? "__NO_CHANNEL__" : "%:" + channel;
+            List<Object> revenueArgs = new ArrayList<>();
+            String revenuePredicate = adsenseChannelPredicate(campaignId, channel, revenueArgs);
+            revenueArgs.add(start == null ? null : start.toString());
+            revenueArgs.add(start == null ? null : start.toString());
+            revenueArgs.add(end == null ? null : end.toString());
+            revenueArgs.add(end == null ? null : end.toString());
             var revenueRows = db.queryForList("""
                     SELECT country_code, SUM(estimated_earnings) AS revenue
                     FROM adsense_data
-                    WHERE status = 1 AND (ad_resource_id = ? OR custom_channel_id LIKE ?)
+                    WHERE status = 1 AND """ + revenuePredicate + """
                       AND (? IS NULL OR `date` >= ?) AND (? IS NULL OR `date` <= ?)
                     GROUP BY country_code
-                    """,
-                    campaignId, channelSuffix,
-                    start == null ? null : start.toString(), start == null ? null : start.toString(),
-                    end == null ? null : end.toString(), end == null ? null : end.toString());
+                    """, revenueArgs.toArray());
             for (var row : revenueRows) {
                 String country = firstNonBlank(str(row.get("country_code"), ""), "UNKNOWN");
                 byCountry.computeIfAbsent(country, k -> new DailyAccumulator()).revenue += num(row.get("revenue"));
@@ -846,6 +991,46 @@ class CmsCampaignDataService {
             log.warn("Failed loading country breakdown for campaign={}: {}", campaignId, ex.getMessage());
             return List.of();
         }
+    }
+
+
+    /**
+     * Resolves the exact custom-channel ids for a platform channel.
+     *
+     * <p>The lookup used to be {@code custom_channel_id LIKE '%:channel'}, which cannot use an
+     * index (leading wildcard) and full-scanned adsense_data for every campaign — twice per
+     * campaign in the funnel report. The channel id is known, so the matching
+     * {@code partner-pub_id:channel_id} strings can be resolved from adsense_channel and matched
+     * with IN instead.
+     */
+    private List<String> customChannelIds(String channel) {
+        if (channel == null || channel.isBlank()) return List.of();
+        try {
+            return db.queryForList(
+                    "SELECT CONCAT('partner-', pub_id, ':', channel_id) FROM adsense_channel"
+                            + " WHERE channel_id = ?",
+                    String.class, channel);
+        } catch (Exception failure) {
+            log.warn("Failed resolving custom channel ids for channel={}: {}", channel, failure.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * Builds the `(ad_resource_id = ? OR custom_channel_id ...)` predicate and appends its bind
+     * values. Falls back to the legacy LIKE when the channel is not registered.
+     */
+    private String adsenseChannelPredicate(String campaignId, String channel, List<Object> args) {
+        args.add(campaignId);
+        List<String> customIds = customChannelIds(channel);
+        if (customIds.isEmpty()) {
+            String suffix = channel == null || channel.isBlank() ? "__NO_CHANNEL__" : "%:" + channel;
+            args.add(suffix);
+            return "(ad_resource_id = ? OR custom_channel_id LIKE ?)";
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(customIds.size(), "?"));
+        args.addAll(customIds);
+        return "(ad_resource_id = ? OR custom_channel_id IN (" + placeholders + "))";
     }
 
     private List<CmsReportSource.Creative> loadCreativeMetrics(String campaignId) {

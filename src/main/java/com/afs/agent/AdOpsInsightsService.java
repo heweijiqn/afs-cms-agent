@@ -36,6 +36,31 @@ class AdOpsInsightsService {
         this.db = db;
         this.cmsData = cmsData;
         this.json = json;
+        // The first funnel computation walks every active campaign and takes seconds; warm it on
+        // a daemon thread so the dashboard is fast on first open. No scheduling is enabled in the
+        // local profile, so this cannot rely on @Scheduled.
+        Thread warmup = new Thread(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(10_000L);
+                    buildFunnelAndMatrix("");
+                    Thread.sleep(240_000L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Exception failure) {
+                    // Warm-up is best-effort; the endpoint still computes on demand.
+                    try {
+                        Thread.sleep(60_000L);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }
+        }, "funnel-warmup");
+        warmup.setDaemon(true);
+        warmup.start();
     }
 
     private record CacheEntry(long expiresAt, Map<String, Object> value) {}
@@ -61,7 +86,8 @@ class AdOpsInsightsService {
 
     Map<String, Object> buildFunnelAndMatrix(String platform) {
         String key = "funnel|" + (platform == null || platform.isBlank() ? "ALL" : platform.toUpperCase(Locale.ROOT));
-        return cached(key, 30_000L, () -> computeFunnelAndMatrix(platform));
+        // Campaign totals only change when the daily top-up runs (every 30 min).
+        return cached(key, 300_000L, () -> computeFunnelAndMatrix(platform));
     }
 
     private Map<String, Object> computeFunnelAndMatrix(String platform) {
@@ -77,11 +103,17 @@ class AdOpsInsightsService {
         List<Map<String, Object>> winners = new ArrayList<>();
         List<Map<String, Object>> bleeders = new ArrayList<>();
 
+        // Two grouped queries replace ~1,000 per-campaign queries (the old cold path took 2.6s).
+        var bulkMetrics = cmsData.loadFunnelMetrics(campaigns);
         for (CmsCampaignDataService.CampaignSummary c : campaigns) {
-            for(var segment:cmsData.getCountryBreakdown(c.campaignId(),c.channel(),null,null)) {
-                String country=String.valueOf(segment.getOrDefault("country",segment.getOrDefault("segment","UNKNOWN")));
-                double[] totals=byCountry.computeIfAbsent(country,k->new double[3]);
-                totals[0]+=OverseasDataService.num(segment,"spend");totals[1]+=OverseasDataService.num(segment,"impressions");totals[2]+=OverseasDataService.num(segment,"clicks");
+            CmsCampaignDataService.FunnelMetrics metrics = bulkMetrics.get(c.campaignId());
+            if (metrics != null) {
+                for (var entry : metrics.countries().entrySet()) {
+                    double[] totals = byCountry.computeIfAbsent(entry.getKey(), k -> new double[3]);
+                    totals[0] += entry.getValue()[0];
+                    totals[1] += entry.getValue()[1];
+                    totals[2] += entry.getValue()[2];
+                }
             }
             BigDecimal spend = nz(c.spend());
             BigDecimal rev = nz(c.revenue());
@@ -91,10 +123,9 @@ class AdOpsInsightsService {
             totalSpend = totalSpend.add(spend);
             totalRevenue = totalRevenue.add(rev);
 
-            var evidence = cmsData.loadCampaignEvidence(c.campaignId(),c.site(),c.channel(),null,null);
-            long clicks=evidence==null?0:evidence.daily().stream().mapToLong(CmsReportSource.Day::clicks).sum();
-            long imps=evidence==null?0:evidence.daily().stream().mapToLong(CmsReportSource.Day::impressions).sum();
-            long convs=evidence==null?0:evidence.daily().stream().mapToLong(CmsReportSource.Day::conversions).sum();
+            long clicks = metrics == null ? 0 : metrics.clicks();
+            long imps = metrics == null ? 0 : metrics.impressions();
+            long convs = metrics == null ? 0 : metrics.conversions();
             totalImpressions += imps;
             totalClicks += clicks;
             totalConversions += convs;
@@ -180,7 +211,7 @@ class AdOpsInsightsService {
         result.put("countryBreakdown",byCountry.entrySet().stream().map(entry->{
             var m=new LinkedHashMap<String,Object>();double[] v=entry.getValue();m.put("country",entry.getKey());
             m.put("regionGroup", marketGroup(entry.getKey()));
-            m.put("spend",v[0]);m.put("cpc",v[2]>0?v[0]/v[2]:null);m.put("cpm",v[1]>0?v[0]/v[1]*1000:null);return m;
+            m.put("spend",round(v[0],2));m.put("cpc",v[2]>0?round(v[0]/v[2],2):null);m.put("cpm",v[1]>0?round(v[0]/v[1]*1000,2):null);return m;
         }).toList());
         result.put("winners", winners.stream().limit(5).toList());
         result.put("bleeders", bleeders.stream().limit(5).toList());

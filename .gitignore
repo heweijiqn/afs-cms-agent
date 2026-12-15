@@ -44,6 +44,7 @@ frontend/node_modules/
 # Environment & secret files
 .env
 .env.*
+!.env.example
 *.key
 *.pem
 *.p12

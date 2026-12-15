@@ -3,7 +3,10 @@ package com.afs.controller.filter;
 import com.afs.dao.UserMapper;
 import com.afs.dao.model.User;
 import com.afs.utils.Coder;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.util.TreeMap;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -69,6 +72,48 @@ class ConsoleAuthorizationTest {
         var approved = new MockHttpServletResponse();
         assertThat(interceptor.preHandle(root, approved, handler())).isTrue();
         interceptor.afterCompletion(root, approved, handler(), null);
+    }
+
+    @Test
+    void hmacSha256SignatureIsAcceptedAndTamperedSignatureIsRejected() throws Exception {
+        ReflectionTestUtils.setField(interceptor, "localWorkspace", true);
+        var approved = new MockHttpServletResponse();
+        var signed = signedHmac(User.RootUser, "sample", true);
+        assertThat(interceptor.preHandle(signed, approved, handler())).isTrue();
+        interceptor.afterCompletion(signed, approved, handler(), null);
+
+        var rejected = new MockHttpServletResponse();
+        var tampered = signedHmac(User.RootUser, "sample", false);
+        assertThat(interceptor.preHandle(tampered, rejected, handler())).isFalse();
+        assertThat(rejected.getStatus()).isEqualTo(401);
+    }
+
+    private MockHttpServletRequest signedHmac(int role, String username, boolean valid) throws Exception {
+        var user = new User();
+        user.setName(username);
+        user.setPassword("test-signing-secret");
+        user.setRoot(role);
+        user.setStatus(User.StatusValid);
+        when(users.get(user.getName())).thenReturn(user);
+        var request = new MockHttpServletRequest("POST", path);
+        var headers = new TreeMap<String, String>();
+        headers.put("admin-name", user.getName());
+        headers.put("admin-nonce", UUID.randomUUID().toString());
+        headers.put("admin-timestamp", Long.toString(System.currentTimeMillis()));
+        headers.put("admin-console", "1");
+        var plain = new StringBuilder(path).append("&POST&");
+        headers.forEach((name, value) -> {
+            request.addHeader(name, value);
+            plain.append(name).append('=').append(value).append('&');
+        });
+        plain.append(user.getPassword()).append('&');
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(user.getPassword().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        byte[] digest = mac.doFinal(plain.toString().getBytes(StandardCharsets.UTF_8));
+        StringBuilder hex = new StringBuilder();
+        for (byte value : digest) hex.append(String.format("%02x", value));
+        request.addHeader("admin-signature-v2", valid ? hex.toString() : "00" + hex.substring(2));
+        return request;
     }
 
     private MockHttpServletRequest signed(int role, String username, boolean console) {

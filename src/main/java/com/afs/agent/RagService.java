@@ -1,5 +1,6 @@
 package com.afs.agent;
 
+import com.afs.agent.vector.VectorStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -36,6 +37,13 @@ class RagService {
     private static final double MIN_SCORE = 0.26;
     private static final double RELATIVE_FLOOR = 0.55;
 
+    /** Common English function words must not earn keyword credit (e.g. "how to" matching a title). */
+    private static final java.util.Set<String> STOPWORDS = java.util.Set.of(
+            "how", "to", "the", "and", "for", "what", "is", "are", "of", "in", "on", "with", "can",
+            "do", "does", "my", "i", "a", "an", "it", "this", "that", "you", "your", "me", "tell",
+            "please", "about", "which", "be", "or", "at", "by", "from", "as", "we", "they"
+    );
+
     record Hit(long chunkId, String docType, String docId, String site, String title,
                int chunkIndex, String content, double vectorScore, double keywordScore, double score) {}
 
@@ -49,21 +57,25 @@ class RagService {
     private final PromptRegistry prompts;
     private final AiModelGateway gateway;
     private final SemanticCache cache;
+    private final VectorStore vectorStore;
     private final AtomicReference<Map<String, Object>> indexStats = new AtomicReference<>(Map.of());
 
     RagService(JdbcTemplate db, ObjectMapper json, PromptRegistry prompts, AiModelGateway gateway,
-               SemanticCache cache) {
+               SemanticCache cache, VectorStore vectorStore) {
         this.db = db;
         this.json = json;
         this.prompts = prompts;
         this.gateway = gateway;
         this.cache = cache;
+        this.vectorStore = vectorStore;
     }
 
     /** Rebuilds the chunk index for every publisher; safe to run repeatedly. */
     Map<String, Object> rebuildIndex() {
         long started = System.currentTimeMillis();
         db.update("DELETE FROM ai_rag_chunk");
+        List<VectorStore.VectorDoc> documents = new ArrayList<>();
+        List<Object[]> rows = new ArrayList<>();
         int docs = 0;
         int chunks = 0;
         for (var article : db.queryForList("""
@@ -71,50 +83,82 @@ class RagService {
                 WHERE partner = 'AFS Media' AND title IS NOT NULL
                 """)) {
             String body = article.get("first_part") + "\n" + readable(article.get("text_list"));
-            chunks += indexDocument("article", str(article.get("article_id")), str(article.get("site")),
-                    str(article.get("title")), body);
+            chunks += collectDocument("article", str(article.get("article_id")), str(article.get("site")),
+                    str(article.get("title")), body, documents, rows);
             docs++;
         }
         for (var feedback : db.queryForList("""
                 SELECT site, CAST(`value` AS VARCHAR) AS body, ctime FROM feedback
                 WHERE CAST(`value` AS VARCHAR) IS NOT NULL
                 """)) {
-            chunks += indexDocument("feedback", str(feedback.get("site")) + "-" + str(feedback.get("ctime")),
+            chunks += collectDocument("feedback", str(feedback.get("site")) + "-" + str(feedback.get("ctime")),
                     str(feedback.get("site")), "读者反馈 · " + str(feedback.get("site")),
-                    str(feedback.get("body")));
+                    str(feedback.get("body")), documents, rows);
             docs++;
         }
         for (var copy : db.queryForList("SELECT name, CAST(ad_text AS VARCHAR) AS body FROM ad_text")) {
-            chunks += indexDocument("copy", str(copy.get("name")), "", "广告文案 · " + str(copy.get("name")),
-                    readable(copy.get("body")));
+            chunks += collectDocument("copy", str(copy.get("name")), "", "广告文案 · " + str(copy.get("name")),
+                    readable(copy.get("body")), documents, rows);
             docs++;
         }
+        insertChunks(rows);
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("documents", docs);
         stats.put("chunks", chunks);
         stats.put("dimensions", LocalEmbedding.DIM);
         stats.put("embedding", "local-hash-384");
+        stats.put("vectorStore", vectorStore.name());
         stats.put("rebuildMs", System.currentTimeMillis() - started);
         stats.put("builtAt", java.time.OffsetDateTime.now().toString());
+        try {
+            vectorStore.replaceAll(documents);
+        } catch (Exception failure) {
+            // A vector database outage must not take retrieval down with it: the workspace
+            // table still holds every chunk, so the in-process path keeps serving.
+            log.warn("Vector store {} sync failed: {}", vectorStore.name(), failure.getMessage());
+            stats.put("vectorStoreSyncError", String.valueOf(failure.getMessage()));
+        }
+        // Answers cached against the previous corpus must not survive a rebuild: the citations
+        // they quote may no longer exist. Clear before advertising the new index.
+        try {
+            cache.clear();
+            stats.put("cacheCleared", true);
+        } catch (Exception failure) {
+            log.warn("Semantic cache clear after rebuild failed: {}", failure.getMessage());
+        }
         indexStats.set(stats);
         rememberFingerprint(chunks);
         log.info("RAG index rebuilt: {} documents, {} chunks in {} ms", docs, chunks, stats.get("rebuildMs"));
         return stats;
     }
 
-    private int indexDocument(String docType, String docId, String site, String title, String body) {
+    private int collectDocument(String docType, String docId, String site, String title, String body,
+                                List<VectorStore.VectorDoc> documents, List<Object[]> rows) {
         List<String> pieces = chunk(title, body);
         int written = 0;
         for (int i = 0; i < pieces.size(); i++) {
             String content = pieces.get(i);
-            String embedding = LocalEmbedding.encode(LocalEmbedding.embed(content));
-            db.update("""
-                    INSERT INTO ai_rag_chunk (doc_type, doc_id, site, title, chunk_index, content, tokens, embedding)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """, docType, docId, site, title, i, content, LocalEmbedding.tokens(content), embedding);
+            float[] vector = LocalEmbedding.embed(content);
+            String embedding = LocalEmbedding.encode(vector);
+            documents.add(new VectorStore.VectorDoc(docType, docId, site, title, i, content, vector));
+            rows.add(new Object[]{docType, docId, site, title, i, content,
+                    LocalEmbedding.tokens(content), embedding});
             written++;
         }
         return written;
+    }
+
+    /** Inserts collected chunks in batches: one round trip per 500 rows instead of per row. */
+    private void insertChunks(List<Object[]> rows) {
+        if (rows.isEmpty()) return;
+        final int batchSize = 500;
+        for (int from = 0; from < rows.size(); from += batchSize) {
+            int to = Math.min(rows.size(), from + batchSize);
+            db.batchUpdate("""
+                    INSERT INTO ai_rag_chunk (doc_type, doc_id, site, title, chunk_index, content, tokens, embedding)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, rows.subList(from, to));
+        }
     }
 
     /** Splits on paragraph boundaries first so a chunk never starts mid-sentence. */
@@ -217,19 +261,28 @@ class RagService {
         float[] queryVector = LocalEmbedding.embed(expandedQuery);
         List<String> queryTerms = terms(expandedQuery);
         List<Hit> hits = new ArrayList<>();
-        String sql = "SELECT id, doc_type, doc_id, site, title, chunk_index, content, embedding FROM ai_rag_chunk"
-                + (site == null || site.isBlank() ? "" : " WHERE site = ?");
-        Object[] args = site == null || site.isBlank() ? new Object[]{} : new Object[]{site};
-        db.query(sql, (rs, rowNum) -> {
-            String content = rs.getString("content");
-            double vectorScore = LocalEmbedding.cosine(queryVector, LocalEmbedding.decode(rs.getString("embedding")));
-            double keywordScore = keywordScore(queryTerms, content);
-            double score = 0.72 * vectorScore + 0.28 * keywordScore;
-            hits.add(new Hit(rs.getLong("id"), rs.getString("doc_type"), rs.getString("doc_id"),
-                    rs.getString("site"), rs.getString("title"), rs.getInt("chunk_index"), content,
-                    round4(vectorScore), round4(keywordScore), round4(score)));
-            return null;
-        }, args);
+        try {
+            // ANN stores answer a bounded candidate pool which is then re-scored by the hybrid
+            // formula; the exact in-process store ignores the bound and scores everything.
+            boolean ann = vectorStore instanceof com.afs.agent.vector.PgVectorStore;
+            int candidatePool = ann ? Math.max(64, Math.max(1, topK) * 8) : 0;
+            for (VectorStore.VectorHit hit : vectorStore.search(queryVector, site, candidatePool)) {
+                double keywordScore = keywordScore(queryTerms, hit.title(), hit.content());
+                double score = 0.58 * hit.vectorScore() + 0.42 * keywordScore;
+                hits.add(new Hit(hit.chunkId(), hit.docType(), hit.docId(), hit.site(), hit.title(),
+                        hit.chunkIndex(), hit.content(), hit.vectorScore(), round4(keywordScore),
+                        round4(score)));
+            }
+            if (ann) {
+                // Vector neighbours alone can miss rare exact terms; merge exact-term candidates
+                // before the hybrid ranking so "deductible" is not outranked by generic insurance.
+                hits = mergeByChunk(hits, keywordCandidates(queryTerms, site, queryVector));
+            }
+        } catch (Exception failure) {
+            log.warn("Vector store {} search failed: {}, falling back to workspace scan",
+                    vectorStore.name(), failure.getMessage());
+            hits.addAll(scanWorkspace(queryVector, site, queryTerms));
+        }
         hits.sort((left, right) -> Double.compare(right.score(), left.score()));
         if (hits.isEmpty()) return List.of();
         double gate = Math.max(MIN_SCORE, hits.get(0).score() * RELATIVE_FLOOR);
@@ -240,6 +293,90 @@ class RagService {
             if (kept.size() >= Math.max(1, topK)) break;
         }
         return kept;
+    }
+
+
+    /** Exact-term candidates from the workspace chunk table (used alongside ANN results). */
+    private List<Hit> keywordCandidates(List<String> queryTerms, String site, float[] queryVector) {
+        List<String> terms = new ArrayList<>();
+        for (String term : queryTerms) {
+            if (term.length() >= 3 && term.chars().allMatch(c -> c < 128)
+                    && !STOPWORDS.contains(term) && !terms.contains(term)) {
+                terms.add(term);
+            }
+        }
+        if (terms.isEmpty()) return List.of();
+        StringBuilder sql = new StringBuilder("SELECT id, doc_type, doc_id, site, title, chunk_index, content, embedding"
+                + " FROM ai_rag_chunk WHERE (");
+        List<Object> args = new ArrayList<>();
+        for (int i = 0; i < terms.size(); i++) {
+            if (i > 0) sql.append(" OR ");
+            sql.append("LOWER(title) LIKE ? OR LOWER(content) LIKE ?");
+            String pattern = "%" + escapeLike(terms.get(i).toLowerCase(Locale.ROOT)) + "%";
+            args.add(pattern);
+            args.add(pattern);
+        }
+        sql.append(")");
+        if (site != null && !site.isBlank()) {
+            sql.append(" AND site = ?");
+            args.add(site);
+        }
+        sql.append(" LIMIT 200");
+        List<Hit> hits = new ArrayList<>();
+        try {
+            db.query(sql.toString(), (rs, rowNum) -> {
+                String content = rs.getString("content");
+                String title = rs.getString("title");
+                double vectorScore = LocalEmbedding.cosine(queryVector, LocalEmbedding.decode(rs.getString("embedding")));
+                double keywordScore = keywordScore(queryTerms, title, content);
+                double score = 0.58 * vectorScore + 0.42 * keywordScore;
+                hits.add(new Hit(rs.getLong("id"), rs.getString("doc_type"), rs.getString("doc_id"),
+                        rs.getString("site"), title, rs.getInt("chunk_index"), content,
+                        round4(vectorScore), round4(keywordScore), round4(score)));
+                return null;
+            }, args.toArray());
+        } catch (Exception failure) {
+            log.warn("Keyword candidate query failed: {}", failure.getMessage());
+        }
+        return hits;
+    }
+
+    private static List<Hit> mergeByChunk(List<Hit> primary, List<Hit> extra) {
+        if (extra.isEmpty()) return primary;
+        java.util.LinkedHashMap<String, Hit> merged = new java.util.LinkedHashMap<>();
+        for (Hit hit : primary) merged.put(chunkKey(hit), hit);
+        for (Hit hit : extra) {
+            merged.merge(chunkKey(hit), hit, (left, right) -> right.score() > left.score() ? right : left);
+        }
+        return new ArrayList<>(merged.values());
+    }
+
+    private static String chunkKey(Hit hit) {
+        return hit.docType() + "|" + hit.docId() + "|" + hit.chunkIndex();
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    /** Last-resort exact scan used when the configured vector backend is unavailable. */
+    private List<Hit> scanWorkspace(float[] queryVector, String site, List<String> queryTerms) {
+        boolean scoped = site != null && !site.isBlank();
+        String sql = "SELECT id, doc_type, doc_id, site, title, chunk_index, content, embedding"
+                + " FROM ai_rag_chunk" + (scoped ? " WHERE site = ?" : "");
+        Object[] args = scoped ? new Object[]{site} : new Object[]{};
+        List<Hit> hits = new ArrayList<>();
+        db.query(sql, rs -> {
+            String content = rs.getString("content");
+            double vectorScore = LocalEmbedding.cosine(queryVector, LocalEmbedding.decode(rs.getString("embedding")));
+            double keywordScore = keywordScore(queryTerms, rs.getString("title"), content);
+            double score = 0.58 * vectorScore + 0.42 * keywordScore;
+            hits.add(new Hit(rs.getLong("id"), rs.getString("doc_type"), rs.getString("doc_id"),
+                    rs.getString("site"), rs.getString("title"), rs.getInt("chunk_index"), content,
+                    round4(vectorScore), round4(keywordScore), round4(score)));
+            return null;
+        }, args);
+        return hits;
     }
 
     Answer answer(String question, String site, int topK) {
@@ -310,13 +447,14 @@ class RagService {
 
     Map<String, Object> stats() {
         Integer chunks = db.queryForObject("SELECT COUNT(*) FROM ai_rag_chunk", Integer.class);
-        Integer docs = db.queryForObject("SELECT COUNT(DISTINCT doc_type || ':' || doc_id) FROM ai_rag_chunk",
+        Integer docs = db.queryForObject("SELECT COUNT(DISTINCT CONCAT(doc_type, ':', doc_id)) FROM ai_rag_chunk",
                 Integer.class);
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("chunks", chunks == null ? 0 : chunks);
         stats.put("documents", docs == null ? 0 : docs);
         stats.put("dimensions", LocalEmbedding.DIM);
         stats.put("embedding", "local-hash-384");
+        stats.put("vectorStore", vectorStore.name());
         stats.put("minScore", MIN_SCORE);
         stats.put("relativeFloor", RELATIVE_FLOOR);
         Map<String, Object> last = indexStats.get();
@@ -386,11 +524,25 @@ class RagService {
     }
 
     private static double keywordScore(List<String> queryTerms, String content) {
-        if (queryTerms.isEmpty() || content == null) return 0;
-        String lower = content.toLowerCase(Locale.ROOT);
+        return keywordScore(queryTerms, "", content);
+    }
+
+    /** Keyword coverage over title + content; titles carry topic words that bodies often omit. */
+    private static double keywordScore(List<String> queryTerms, String title, String content) {
+        if (queryTerms.isEmpty()) return 0;
+        // Chinese questions are expanded with an English glossary; the untranslated Chinese token
+        // would otherwise dilute coverage of the English corpus. Score against the ASCII terms when
+        // the expansion produced any, and fall back to all terms for purely Chinese corpora.
+        List<String> ascii = queryTerms.stream().filter(term -> term.chars().allMatch(c -> c < 128)).toList();
+        List<String> effective = ascii.isEmpty()
+                ? queryTerms
+                : ascii.stream().filter(term -> !STOPWORDS.contains(term)).toList();
+        if (effective.isEmpty()) return 0;
+        String lower = ((title == null ? "" : title) + "\n" + (content == null ? "" : content))
+                .toLowerCase(Locale.ROOT);
         int matched = 0;
-        for (String term : queryTerms) if (lower.contains(term)) matched++;
-        return (double) matched / queryTerms.size();
+        for (String term : effective) if (lower.contains(term)) matched++;
+        return (double) matched / effective.size();
     }
 
     private String readable(Object raw) {

@@ -2,7 +2,7 @@ server.port: 9901
 
 spring:
   profiles.active: local-cms
-  mvc.servlet.path: /
+  # 默认映射到根路径；显式设置为 / 会使 springdoc 1.x 生成 //swagger-ui 的错误跳转。
   servlet.multipart.max-file-size: 500MB
   servlet.multipart.max-request-size: 500MB
 mybatis:
@@ -13,6 +13,7 @@ mybatis:
 cms:
   openapi:
     enabled: true
+    server-url: "${AFS_OPENAPI_SERVER_URL:http://127.0.0.1:9901}"
 springdoc:
   api-docs:
     path: /v3/api-docs

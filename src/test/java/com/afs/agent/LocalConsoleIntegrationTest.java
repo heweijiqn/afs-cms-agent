@@ -39,7 +39,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(classes = Application.class, properties = {
         "spring.datasource.url=jdbc:h2:mem:ai-platform;MODE=MySQL;DATABASE_TO_LOWER=TRUE;NON_KEYWORDS=VALUE,USER",
         "cms.agent.ai.base-url=", "cms.agent.ai.api-key=", "afs.demo.seed=false",
-        "afs.workspace.realistic-data=false"
+        "afs.workspace.realistic-data=false",
+        // Tests use an in-memory H2 workspace; never point them at the shared
+        // pgvector database, or a test run truncates the real index.
+        "afs.rag.vector-store=memory"
 })
 class LocalConsoleIntegrationTest {
     private static final String VAULT = "/cms/console/channel-credentials";
@@ -181,10 +184,24 @@ class LocalConsoleIntegrationTest {
     /** Swagger 文档与接口统计必须免签名可读，且统计口径与文档一致。 */
     @Test
     void openApiDocsAndStatsAreReadableWithoutSignature() throws Exception {
+        var entry = cms.perform(get("/swagger-ui.html")).andExpect(status().isFound())
+                .andReturn().getResponse();
+        assertThat(entry.getHeader("Location")).isEqualTo("/swagger-ui/index.html");
+        var ui = cms.perform(get(entry.getHeader("Location"))).andExpect(status().isOk())
+                .andReturn().getResponse();
+        assertThat(ui.getContentAsString()).contains("swagger-ui-bundle.js", "swagger-initializer.js");
+
         var docs = cms.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn().getResponse();
         var specification = json.readTree(docs.getContentAsByteArray());
         assertThat(specification.path("openapi").asText()).startsWith("3.");
         assertThat(specification.path("info").path("title").asText()).isEqualTo("AFS 投放管理接口");
+        assertThat(specification.at("/servers/0/url").asText()).isEqualTo("http://127.0.0.1:9901");
+        assertThat(specification.path("x-swagger-ui-url").asText())
+                .isEqualTo("http://127.0.0.1:9901/swagger-ui.html");
+        assertThat(specification.path("x-api-docs-url").asText())
+                .isEqualTo("http://127.0.0.1:9901/v3/api-docs");
+        assertThat(specification.path("x-api-stats-url").asText())
+                .isEqualTo("http://127.0.0.1:9901/openapi/stats");
         int documented = 0;
         var paths = specification.path("paths");
         for (var path = paths.fieldNames(); path.hasNext(); ) {
@@ -195,7 +212,10 @@ class LocalConsoleIntegrationTest {
         assertThat(declared).isGreaterThan(0);
         assertThat(specification.path("x-api-documented").asInt()).isEqualTo(documented);
         assertThat(specification.path("info").path("description").asText())
-                .contains("接口总数 " + declared).contains("本文档列出 " + documented);
+                .contains("接口总数 " + declared).contains("本文档列出 " + documented)
+                .contains("http://127.0.0.1:9901/swagger-ui.html")
+                .contains("http://127.0.0.1:9901/v3/api-docs")
+                .contains("http://127.0.0.1:9901/openapi/stats");
         assertThat(specification.path("security")).isNotEmpty();
 
         var stats = json.readTree(cms.perform(get("/openapi/stats")).andExpect(status().isOk())

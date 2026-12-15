@@ -8,6 +8,7 @@ Signature contract (see AuthInterceptor):
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import time
 import uuid
@@ -79,6 +80,10 @@ class CmsClient:
         parameter_text = "".join(f"{k}={v}&" for k, v in ordered)
         endpoint = path.split("#")[0]
         plain = f"{endpoint}&{method.upper()}&{parameter_text}{self.secret}&"
+        # Primary signature: HMAC-SHA256 (admin-signature-v2). MD5 is kept for clients/proxies that
+        # still only understand the legacy contract.
+        headers["admin-signature-v2"] = hmac.new(
+            self.secret.encode("utf-8"), plain.encode("utf-8"), hashlib.sha256).hexdigest()
         headers["admin-signature"] = hashlib.md5(plain.encode("utf-8")).hexdigest()
         return headers
 

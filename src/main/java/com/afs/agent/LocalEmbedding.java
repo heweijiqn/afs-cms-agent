@@ -12,12 +12,12 @@ import java.util.Locale;
  * That keeps the RAG path runnable with zero credentials and zero per-token cost, which is the
  * same trade-off used when an embedding call is too expensive relative to the corpus size.
  */
-final class LocalEmbedding {
-    static final int DIM = 384;
+public final class LocalEmbedding {
+    public static final int DIM = 384;
 
     private LocalEmbedding() {}
 
-    static float[] embed(String text) {
+    public static float[] embed(String text) {
         float[] vector = new float[DIM];
         if (text == null || text.isBlank()) return vector;
         String normalized = text.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
@@ -44,7 +44,7 @@ final class LocalEmbedding {
         vector[index] += negative ? -weight : weight;
     }
 
-    static double cosine(float[] left, float[] right) {
+    public static double cosine(float[] left, float[] right) {
         if (left == null || right == null || left.length != right.length) return 0;
         double dot = 0;
         for (int i = 0; i < left.length; i++) dot += left[i] * right[i];
@@ -52,13 +52,13 @@ final class LocalEmbedding {
     }
 
     /** Half-precision storage keeps a 384-dim vector around 1 KB of text. */
-    static String encode(float[] vector) {
+    public static String encode(float[] vector) {
         ByteBuffer buffer = ByteBuffer.allocate(vector.length * 2);
         for (float value : vector) buffer.putShort((short) Math.round(value * 32_767f));
         return Base64.getEncoder().encodeToString(buffer.array());
     }
 
-    static float[] decode(String encoded) {
+    public static float[] decode(String encoded) {
         if (encoded == null || encoded.isBlank()) return new float[DIM];
         byte[] bytes = Base64.getDecoder().decode(encoded);
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
@@ -68,7 +68,7 @@ final class LocalEmbedding {
     }
 
     /** Rough token estimate for cost accounting when the provider does not report usage. */
-    static int tokens(String text) {
+    public static int tokens(String text) {
         if (text == null || text.isEmpty()) return 0;
         return Math.max(1, Math.round(text.length() / 4.0f));
     }

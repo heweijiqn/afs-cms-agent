@@ -39,7 +39,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(classes = Application.class, properties = {
         "spring.datasource.url=jdbc:h2:mem:langgraph-commercial-test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;NON_KEYWORDS=VALUE,USER",
         "cms.agent.ai.base-url=", "cms.agent.ai.api-key=", "afs.demo.seed=false",
-        "afs.workspace.realistic-data=false"
+        "afs.workspace.realistic-data=false",
+        // Tests use an in-memory H2 workspace; never point them at the shared
+        // pgvector database, or a test run truncates the real index.
+        "afs.rag.vector-store=memory"
 })
 class LangGraphCommercialAgentTest {
     private static final String VAULT = "/cms/console/channel-credentials";

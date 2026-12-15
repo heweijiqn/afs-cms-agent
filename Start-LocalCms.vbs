@@ -7,12 +7,17 @@
 ' Usage: double-click this file, or run: wscript.exe Start-LocalCms.vbs
 Option Explicit
 
+' Process-level environment for the child JVM.
+Sub SetEnv(name, value)
+    shell.Environment("PROCESS")(name) = value
+End Sub
+
 Dim fso, shell, root, jar, javaHome, javaExe, args, logDir, startLog, outLog, errLog, note
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 
 root = fso.GetParentFolderName(WScript.ScriptFullName)
-jar = fso.BuildPath(root, "target\afs-cms.jar")
+jar = FindJar(root)
 logDir = fso.BuildPath(root, "log")
 If Not fso.FolderExists(logDir) Then fso.CreateFolder(logDir) End If
 startLog = fso.BuildPath(logDir, "start.log")
@@ -36,6 +41,7 @@ If javaHome = "" Then
 End If
 
 javaExe = fso.BuildPath(javaHome, "bin\javaw.exe")
+SetEnv "AFS_RAG_VECTOR_STORE", "memory"
 args = "-Xmx1200m -jar """ & jar & """ --spring.profiles.active=local-cms"
 
 On Error Resume Next
@@ -53,6 +59,34 @@ LogLine startLog, "STARTED: " & javaExe & " (console) http://127.0.0.1:9901/cons
 WScript.Quit 0
 
 ' ---------------------------------------------------------------------------- helpers
+
+Function FindJar(base)
+    Dim candidate, folder, file, newest, newestTime
+    FindJar = ""
+    candidate = fso.BuildPath(base, "target\afs-cms.jar")
+    If fso.FileExists(candidate) Then
+        FindJar = candidate
+        Exit Function
+    End If
+    If fso.FolderExists(base) Then
+        Set folder = fso.GetFolder(base)
+        newestTime = 0
+        For Each file In folder.Files
+            If LCase(Left(file.Name, 8)) = "afs-cms-" And LCase(Right(file.Name, 4)) = ".jar" Then
+                If file.DateLastModified > newestTime Then
+                    newestTime = file.DateLastModified
+                    newest = file.Path
+                End If
+            End If
+        Next
+        If newest <> "" Then
+            FindJar = newest
+            Exit Function
+        End If
+    End If
+    candidate = fso.BuildPath(fso.GetParentFolderName(base), "target\afs-cms.jar")
+    If fso.FileExists(candidate) Then FindJar = candidate
+End Function
 
 Sub LogLine(path, message)
     Dim stream

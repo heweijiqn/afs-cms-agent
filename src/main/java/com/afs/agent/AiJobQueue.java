@@ -35,6 +35,7 @@ class AiJobQueue {
         this.rag = rag;
         this.eval = eval;
         this.cache = cache;
+        startWorkerLoop();
     }
 
     Map<String, Object> enqueue(String type, Map<String, Object> payload, String idempotencyKey) {
@@ -56,6 +57,25 @@ class AiJobQueue {
         return Map.of("id", id, "deduplicated", false);
     }
 
+    /** Started from the constructor: Spring scheduling is off in the local profile. */
+    void startWorkerLoop() {
+        Thread worker = new Thread(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(3_000L);
+                    poll();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Exception failure) {
+                    log.warn("AI job worker iteration failed: {}", failure.getMessage());
+                }
+            }
+        }, "ai-job-worker");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
     @Scheduled(fixedDelay = 3_000L, initialDelay = 25_000L)
     void poll() {
         try {
@@ -68,11 +88,19 @@ class AiJobQueue {
     /** Claims and executes a single queued job; returns the executed type or null when idle. */
     String runOne() {
         String worker = "ai-worker-" + UUID.randomUUID().toString().substring(0, 8);
+        Timestamp now = Timestamp.from(Instant.now());
+        // Pick the candidate first: MySQL rejects UPDATE with a subquery on the table being
+        // updated (error 1093), which is how this claim silently failed on every poll.
+        List<Long> candidates = db.queryForList("""
+                SELECT id FROM ai_job WHERE status = 'QUEUED' AND run_after <= ?
+                ORDER BY id LIMIT 1
+                """, Long.class, now);
+        if (candidates.isEmpty()) return null;
+        long candidate = candidates.get(0);
         int claimed = db.update("""
                 UPDATE ai_job SET status = 'RUNNING', attempts = attempts + 1, locked_by = ?, utime = ?
-                WHERE id = (SELECT id FROM ai_job WHERE status = 'QUEUED' AND run_after <= ?
-                            ORDER BY id LIMIT 1)
-                """, worker, Timestamp.from(Instant.now()), Timestamp.from(Instant.now()));
+                WHERE id = ? AND status = 'QUEUED'
+                """, worker, now, candidate);
         if (claimed == 0) return null;
         List<Map<String, Object>> rows = db.queryForList("""
                 SELECT id, job_type, payload, attempts, max_attempts FROM ai_job

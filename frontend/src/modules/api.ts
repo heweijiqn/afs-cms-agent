@@ -86,7 +86,22 @@ export function requestNonce() {
   return [value.slice(0, 8), value.slice(8, 12), value.slice(12, 16), value.slice(16, 20), value.slice(20)].join("-");
 }
 
-function authorization(path, method, credentials, bodyText?: string) {
+function toHex(buffer: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buffer)).map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function hmacSha256Hex(secret: string, message: string): Promise<string | null> {
+  try {
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", encoder.encode(secret),
+      { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return toHex(await crypto.subtle.sign("HMAC", key, encoder.encode(message)));
+  } catch {
+    return null;
+  }
+}
+
+async function authorization(path, method, credentials, bodyText?: string) {
   if (!credentials) return {};
   const { name, secret } = credentials;
   if (realm.mode === "simulation") {
@@ -103,7 +118,11 @@ function authorization(path, method, credentials, bodyText?: string) {
   const sorted = Object.keys(headers).sort();
   const parameters = sorted.map(key => `${key}=${headers[key]}&`).join("");
   const endpoint = new URL(path, location.origin);
-  return { ...headers, "admin-signature": window.md5(`${endpoint.pathname}${endpoint.search}&${method}&${parameters}${secret}&`) };
+  const plain = `${endpoint.pathname}${endpoint.search}&${method}&${parameters}${secret}&`;
+  // New signature: HMAC-SHA256; MD5 stays for backward compatibility with older clients/proxies.
+  const v2 = await hmacSha256Hex(secret, plain);
+  if (v2) headers["admin-signature-v2"] = v2;
+  return { ...headers, "admin-signature": window.md5(plain) };
 }
 
 function validateEndpoint(path) {
@@ -121,7 +140,7 @@ export async function request(path: string, { body, method: explicitMethod, key,
   const method = explicitMethod || (body === undefined ? "GET" : "POST");
   const multipart = body instanceof FormData;
   const bodyText = body !== undefined && !multipart ? JSON.stringify(body) : undefined;
-  const headers = { Accept: "application/json", ...(anonymous ? {} : authorization(path, method, realm.credentials, bodyText)) };
+  const headers = { Accept: "application/json", ...(anonymous ? {} : await authorization(path, method, realm.credentials, bodyText)) };
   if (site) headers["Current-Site"] = site;
   if (token && endpoint.pathname.startsWith("/open/")) headers.Authorization = token;
   if (key) headers["Idempotency-Key"] = key;
@@ -153,7 +172,7 @@ export async function streamRequest(path: string, { body, method: explicitMethod
   const bodyText = body !== undefined ? JSON.stringify(body) : undefined;
   const headers = {
     Accept: "text/event-stream",
-    ...authorization(path, method, realm.credentials, bodyText)
+    ...await authorization(path, method, realm.credentials, bodyText)
   };
   if (bodyText !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {

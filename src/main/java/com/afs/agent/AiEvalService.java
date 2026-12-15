@@ -6,6 +6,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
@@ -73,69 +77,44 @@ class AiEvalService {
         double recallTotal = 0;
         double retrievalRecallTotal = 0;
         int retrievalHitAt3 = 0;
+        int degraded = 0;
         List<Map<String, Object>> details = new ArrayList<>();
-        for (Map<String, Object> testCase : cases) {
-            String question = String.valueOf(testCase.get("question"));
-            String site = testCase.get("site") == null ? "" : String.valueOf(testCase.get("site"));
-            List<String> keywords = List.of(String.valueOf(testCase.get("expected_keywords")).split("\\|"));
-            boolean expectRefusal = keywords.stream().anyMatch("REFUSE"::equalsIgnoreCase);
-            // Retrieval is scored separately from generation: a good answer over bad evidence
-            // still means the index or the query rewrite is wrong.
-            var retrieved = rag.searchWithFallback(question, site, 6);
-            StringBuilder retrievedText = new StringBuilder();
-            for (var hit : retrieved.subList(0, Math.min(3, retrieved.size()))) {
-                retrievedText.append(hit.content()).append(' ');
-            }
-            String retrievedHaystack = retrievedText.toString().toLowerCase(Locale.ROOT);
-            int retrievedMatched = 0;
-            for (String keyword : keywords) {
-                if (keyword.isBlank() || "REFUSE".equalsIgnoreCase(keyword)) continue;
-                if (retrievedHaystack.contains(keyword.toLowerCase(Locale.ROOT))) retrievedMatched++;
-            }
-            int scoredKeywords = (int) keywords.stream().filter(k -> !"REFUSE".equalsIgnoreCase(k)).count();
-            double retrievalRecall = scoredKeywords == 0 ? 1.0 : (double) retrievedMatched / scoredKeywords;
-            if (retrievalRecall >= 0.6) retrievalHitAt3++;
-            retrievalRecallTotal += retrievalRecall;
 
-            var answer = rag.answer(question, site, 6, false);
-            String haystack = (answer.answer() + " " + answer.citations().stream()
-                    .map(RagService.Citation::snippet).reduce("", (left, right) -> left + " " + right))
-                    .toLowerCase(Locale.ROOT);
-            int matched = 0;
-            for (String keyword : keywords) {
-                if (keyword.isBlank() || "REFUSE".equalsIgnoreCase(keyword)) continue;
-                if (haystack.contains(keyword.toLowerCase(Locale.ROOT))) matched++;
+        // Cases are independent; the slow part is the model call, so evaluate them in parallel
+        // and aggregate in submission order to keep the report deterministic.
+        int workers = Math.min(4, Math.max(1, cases.size()));
+        ExecutorService pool = Executors.newFixedThreadPool(workers, runnable -> {
+            Thread thread = new Thread(runnable, "ai-eval-worker");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            List<Future<CaseOutcome>> futures = new ArrayList<>(cases.size());
+            for (Map<String, Object> testCase : cases) {
+                futures.add(pool.submit(() -> evaluateCase(testCase)));
             }
-            int scored = (int) keywords.stream().filter(k -> !"REFUSE".equalsIgnoreCase(k)).count();
-            double recall;
-            boolean ok;
-            if (expectRefusal) {
-                // The corpus genuinely cannot answer this; the correct behaviour is to say so.
-                String text = answer.answer().toLowerCase(Locale.ROOT);
-                ok = text.contains("缺少") || text.contains("无法") || text.contains("没有")
-                        || text.contains("不足") || text.contains("insufficient");
-                recall = ok ? 1.0 : 0.0;
-            } else {
-                recall = scored == 0 ? 1.0 : (double) matched / scored;
-                ok = recall >= 0.6;
+            for (Future<CaseOutcome> future : futures) {
+                CaseOutcome outcome;
+                try {
+                    outcome = future.get();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("评测被中断", interrupted);
+                } catch (ExecutionException failure) {
+                    Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+                    throw new IllegalStateException("评测用例执行失败：" + cause.getMessage(), cause);
+                }
+                if (outcome.passed()) passed++;
+                recallTotal += outcome.recall();
+                retrievalRecallTotal += outcome.retrievalRecall();
+                if (outcome.hitAt3()) retrievalHitAt3++;
+                latencyTotal += outcome.latencyMs();
+                if (outcome.cacheHit()) cacheHits++;
+                if ("extractive-fallback".equals(outcome.detail().get("mode"))) degraded++;
+                details.add(outcome.detail());
             }
-            if (ok) passed++;
-            recallTotal += recall;
-            latencyTotal += answer.latencyMs();
-            if (answer.cacheHit()) cacheHits++;
-            Map<String, Object> detail = new LinkedHashMap<>();
-            detail.put("question", question);
-            detail.put("site", site);
-            detail.put("matched", matched);
-            detail.put("expected", keywords.size());
-            detail.put("recall", Math.round(recall * 1000) / 1000d);
-            detail.put("passed", ok);
-            detail.put("latencyMs", answer.latencyMs());
-            detail.put("mode", answer.model());
-            detail.put("answerChars", answer.answer().length());
-            detail.put("retrievalRecall", Math.round(retrievalRecall * 1000) / 1000d);
-            detail.put("retrievedChunks", retrieved.size());
-            details.add(detail);
+        } finally {
+            pool.shutdownNow();
         }
 
         Map<String, Object> metrics = new LinkedHashMap<>();
@@ -148,6 +127,7 @@ class AiEvalService {
         metrics.put("cacheHitRate", round3((double) cacheHits / cases.size()));
         metrics.put("avgRetrievalRecall", round3(retrievalRecallTotal / cases.size()));
         metrics.put("retrievalHitAt3", round3((double) retrievalHitAt3 / cases.size()));
+        metrics.put("degradedRate", round3((double) degraded / cases.size()));
         metrics.put("promptVersion", promptsVersion());
         metrics.put("details", details);
         int avgLatency = (int) Math.round((double) latencyTotal / cases.size());
@@ -161,6 +141,73 @@ class AiEvalService {
         log.info("Eval {} finished: {}/{} passed, recall={}", name, passed, cases.size(),
                 metrics.get("avgKeywordRecall"));
         return metrics;
+    }
+
+
+    private record CaseOutcome(boolean passed, double recall, double retrievalRecall, boolean hitAt3,
+                               long latencyMs, boolean cacheHit, Map<String, Object> detail) {}
+
+    private CaseOutcome evaluateCase(Map<String, Object> testCase) {
+        long startedAt = System.currentTimeMillis();
+        String question = String.valueOf(testCase.get("question"));
+        String site = testCase.get("site") == null ? "" : String.valueOf(testCase.get("site"));
+        List<String> keywords = List.of(String.valueOf(testCase.get("expected_keywords")).split("\\|"));
+        boolean expectRefusal = keywords.stream().anyMatch("REFUSE"::equalsIgnoreCase);
+
+        // Retrieval is scored separately from generation: a good answer over bad evidence
+        // still means the index or the query rewrite is wrong.
+        var retrieved = rag.searchWithFallback(question, site, 6);
+        StringBuilder retrievedText = new StringBuilder();
+        for (var hit : retrieved.subList(0, Math.min(3, retrieved.size()))) {
+            retrievedText.append(hit.title()).append(' ').append(hit.content()).append(' ');
+        }
+        String retrievedHaystack = retrievedText.toString().toLowerCase(Locale.ROOT);
+        int retrievedMatched = 0;
+        for (String keyword : keywords) {
+            if (keyword.isBlank() || "REFUSE".equalsIgnoreCase(keyword)) continue;
+            if (retrievedHaystack.contains(keyword.toLowerCase(Locale.ROOT))) retrievedMatched++;
+        }
+        int scoredKeywords = (int) keywords.stream().filter(k -> !"REFUSE".equalsIgnoreCase(k)).count();
+        double retrievalRecall = scoredKeywords == 0 ? 1.0 : (double) retrievedMatched / scoredKeywords;
+        boolean hitAt3 = retrievalRecall >= 0.6;
+
+        var answer = rag.answer(question, site, 6, false);
+        String haystack = (answer.answer() + " " + answer.citations().stream()
+                .map(citation -> citation.title() + " " + citation.snippet())
+                .reduce("", (left, right) -> left + " " + right))
+                .toLowerCase(Locale.ROOT);
+        int matched = 0;
+        for (String keyword : keywords) {
+            if (keyword.isBlank() || "REFUSE".equalsIgnoreCase(keyword)) continue;
+            if (haystack.contains(keyword.toLowerCase(Locale.ROOT))) matched++;
+        }
+        int scored = (int) keywords.stream().filter(k -> !"REFUSE".equalsIgnoreCase(k)).count();
+        double recall;
+        boolean ok;
+        if (expectRefusal) {
+            // The corpus genuinely cannot answer this; the correct behaviour is to say so.
+            String text = answer.answer().toLowerCase(Locale.ROOT);
+            ok = text.contains("缺少") || text.contains("无法") || text.contains("没有")
+                    || text.contains("不足") || text.contains("insufficient");
+            recall = ok ? 1.0 : 0.0;
+        } else {
+            recall = scored == 0 ? 1.0 : (double) matched / scored;
+            ok = recall >= 0.6;
+        }
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("question", question);
+        detail.put("site", site);
+        detail.put("matched", matched);
+        detail.put("expected", keywords.size());
+        detail.put("recall", Math.round(recall * 1000) / 1000d);
+        detail.put("passed", ok);
+        detail.put("latencyMs", answer.latencyMs());
+        detail.put("mode", answer.model());
+        detail.put("answerChars", answer.answer().length());
+        detail.put("retrievalRecall", Math.round(retrievalRecall * 1000) / 1000d);
+        detail.put("retrievedChunks", retrieved.size());
+        return new CaseOutcome(ok, recall, retrievalRecall, hitAt3, answer.latencyMs(),
+                answer.cacheHit(), detail);
     }
 
     List<Map<String, Object>> runs(int limit) {

@@ -55,14 +55,14 @@ def main() -> int:
     check("cache cleared", (purge.data or {}).get("entries") == 0, purge.data)
 
     # cited answer (real model call, cache bypassed on the first hit)
-    first = c.post("/cms/ai/rag/answer", {"query": "种植牙的费用包含哪些项目", "site": "", "topK": 5})
+    first = c.post("/cms/ai/rag/answer", {"query": "种植牙的费用包含哪些项目", "site": "", "topK": 5}, timeout=240.0)
     first_data = first.data or {}
     check("answer with citations", bool(first_data.get("citations")),
           f"{len(first_data.get('citations') or [])} citations, {first_data.get('latencyMs')} ms, model={first_data.get('model')}")
 
     # same question again: semantic cache should answer orders of magnitude faster
     time.sleep(0.3)
-    second = c.post("/cms/ai/rag/answer", {"query": "种植牙的费用包含哪些项目", "site": "", "topK": 5})
+    second = c.post("/cms/ai/rag/answer", {"query": "种植牙的费用包含哪些项目", "site": "", "topK": 5}, timeout=60.0)
     second_data = second.data or {}
     check("semantic cache hit", bool(second_data.get("cacheHit")),
           f"{second_data.get('latencyMs')} ms vs {first_data.get('latencyMs')} ms")
@@ -70,7 +70,7 @@ def main() -> int:
           or second_data.get("completionTokens") == 0)
 
     # refusal behaviour: unanswerable question must say so instead of inventing
-    refusal = c.post("/cms/ai/rag/answer", {"query": "给我一份 2026 年第三季度员工薪资明细", "site": "", "topK": 3})
+    refusal = c.post("/cms/ai/rag/answer", {"query": "给我一份 2026 年第三季度员工薪资明细", "site": "", "topK": 3}, timeout=240.0)
     refusal_text = (refusal.data or {}).get("answer") or ""
     lowered = refusal_text.lower()
     check("refuses without evidence",
@@ -81,12 +81,24 @@ def main() -> int:
     enqueued = c.post("/cms/ai/rag/rebuild", {})
     job = (enqueued.data or {}).get("job") or {}
     check("job enqueued", job.get("id") is not None, job)
+    # The background worker polls every 3s, so by the time jobs/run is called the job may already
+    # have been claimed. Accept either path by waiting for the job's terminal status.
     executed = c.post("/cms/ai/jobs/run", {"max": 1})
     ran = (executed.data or {}).get("executed") or []
-    check("worker executed job", "rag.rebuild" in ran, ran)
+    job_id = job.get("id")
+    status = ""
+    for _ in range(90):
+        queue_view = (c.get("/cms/ai/platform/overview").data or {}).get("queue") or {}
+        recent = [row for row in (queue_view.get("recent") or []) if row.get("id") == job_id]
+        if recent:
+            status = recent[0].get("status") or ""
+        if status in ("SUCCEEDED", "FAILED", "DEAD"):
+            break
+        time.sleep(1)
+    check("worker executed job", status == "SUCCEEDED", {"job": job_id, "status": status, "jobsRun": ran})
 
     # eval suite
-    evaluation = c.post("/cms/ai/eval/run", {})
+    evaluation = c.post("/cms/ai/eval/run", {}, timeout=600.0)
     metrics = evaluation.data or {}
     pass_rate = metrics.get("passRate")
     check("eval harness", (metrics.get("cases") or 0) >= 5, f"{metrics.get('passed')}/{metrics.get('cases')} passed")

@@ -47,15 +47,19 @@ class WorkspaceSiteBindings implements ApplicationRunner {
     }
 
     private void rebindConfig(String previous, String site) {
-        db.update("""
-                DELETE FROM config_item target
+        // MySQL refuses DELETE with a subquery on the same table, so resolve the rows first.
+        List<Long> stale = db.queryForList("""
+                SELECT target.id FROM config_item target
                 WHERE target.site = ?
                   AND ((target.name IN ('homeList', 'homeCategoryList', 'homeHotWords', 'feedList')
                         AND target.`desc` = '内容列表配置' AND CAST(target.`value` AS VARCHAR) = '[]')
                        OR (target.name = 'homeCategoryContentList'
                            AND target.`desc` = '分类内容配置' AND CAST(target.`value` AS VARCHAR) = '{}'))
                   AND EXISTS (SELECT 1 FROM config_item source WHERE source.site = ? AND source.name = target.name)
-                """, site, previous);
+                """, Long.class, site, previous);
+        for (Long id : stale) {
+            db.update("DELETE FROM config_item WHERE id = ?", id);
+        }
         db.update("UPDATE config_item SET site = ? WHERE site = ?", site, previous);
     }
 

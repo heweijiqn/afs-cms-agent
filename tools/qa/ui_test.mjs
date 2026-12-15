@@ -128,14 +128,14 @@ try {
 
   const routes = [
     ["overview", "运营总览"], ["campaigns", "广告活动"], ["reports", "投放报表"], ["rules", "投放规则"],
-    ["agent", "智能体工作台"], ["content", "内容管理"], ["accounts", "账号与渠道"], ["vault", "渠道密钥"],
-    ["settings", "站点配置"], ["dictionaries", "基础资料"], ["feedback", "用户反馈"], ["system", "系统运维"],
-    ["profile", "个人资料"]
+    ["agent", "智能体工作台"], ["ai", "AI 能力中心"], ["content", "内容管理"], ["accounts", "账号与渠道"],
+    ["vault", "渠道密钥"], ["settings", "站点配置"], ["dictionaries", "基础资料"], ["feedback", "用户反馈"],
+    ["system", "系统运维"], ["profile", "个人资料"]
   ];
   for (const [route, label] of routes) {
     const before = { console: report.console.length, errors: report.pageErrors.length, network: report.networkErrors.length };
     await cdp.eval(`location.hash = ${JSON.stringify("#" + route)}`);
-    await sleep(route === "agent" ? 2500 : 1800);
+    await sleep(route === "agent" || route === "ai" ? 2600 : 1800);
     const state = await cdp.eval(`(() => {
       const main = document.querySelector('#main');
       const text = (main?.innerText || '').trim();
@@ -318,6 +318,35 @@ try {
   report.cspImpact = cspImpact;
   check("inline styles are applied by the browser", !cspImpact || cspImpact.blocked === 0,
     `styled=${cspImpact?.styledElements} blocked=${cspImpact?.blocked} sample=${JSON.stringify(cspImpact?.samples?.[0] || {})}`);
+
+  // AI 能力中心：状态卡片、检索片段与缓存清理
+  await cdp.eval(`location.hash = '#ai'`);
+  await sleep(2600);
+  const aiOverview = await cdp.eval(`(() => ({
+    metrics: document.querySelectorAll('#ai-overview .metric').length,
+    text: (document.querySelector('#ai-overview')?.innerText || '').trim(),
+    prompts: document.querySelectorAll('#ai-prompts table tbody tr').length
+  }))()`);
+  check("AI page loads overview and prompts", aiOverview.metrics >= 4 && /切片/.test(aiOverview.text) && aiOverview.prompts > 0,
+    JSON.stringify(aiOverview).slice(0, 220));
+  await cdp.eval(`(() => {
+    const set = (el, v) => { const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); d.set.call(el, v); el.dispatchEvent(new Event('input', {bubbles:true})); };
+    const q = document.querySelector('#ai-ask-form input[name=query]');
+    set(q, '种植牙的费用包含哪些项目');
+    document.querySelector('#ai-ask-form [data-search-only]').click();
+    return true;
+  })()`);
+  await waitFor(() => cdp.eval(`!!document.querySelector('#ai-answer table tbody tr')`), 20000).catch(() => null);
+  const aiHits = await cdp.eval(`(() => ({
+    rows: document.querySelectorAll('#ai-answer table tbody tr').length,
+    text: (document.querySelector('#ai-answer')?.innerText || '').slice(0, 140)
+  }))()`);
+  check("AI retrieval renders chunks", aiHits.rows > 0, JSON.stringify(aiHits));
+  await cdp.send("Page.captureScreenshot", { format: "png" }).then(r => fs.writeFileSync(path.join(OUT, "ai-search.png"), Buffer.from(r.data, "base64")));
+  await cdp.eval(`document.querySelector('[data-action=purge]').click()`);
+  await waitFor(() => cdp.eval(`/已清空/.test(document.querySelector('#ai-action-result')?.innerText || '')`), 15000).catch(() => null);
+  const aiPurge = await cdp.eval(`(document.querySelector('#ai-action-result')?.innerText || '').trim()`);
+  check("AI semantic cache purge works", /已清空/.test(aiPurge), aiPurge.slice(0, 120));
 
   // responsive/mobile smoke
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });

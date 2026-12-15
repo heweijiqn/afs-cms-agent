@@ -1,0 +1,45 @@
+# =============================================================================
+# Storage profile: MySQL 8 (activate together with the feature profile)
+#
+#   java -jar afs-cms.jar --spring.profiles.active=local-cms,mysql
+#
+# Everything else (workspace data, agents, AI layer) stays as configured by
+# local-cms; this file only replaces the datasource and points schema
+# bootstrapping at the MySQL DDL under classpath:db/mysql/.
+#
+# Connection is taken from environment variables so credentials never live in
+# the repository:
+#   MYSQL_URL      default jdbc:mysql://127.0.0.1:3306/afs_cms?...
+#   MYSQL_USER     default root
+#   MYSQL_PASSWORD default empty
+#
+# Create the schema once before first start:
+#   CREATE DATABASE afs_cms DEFAULT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci;
+# =============================================================================
+
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: "${MYSQL_URL:jdbc:mysql://127.0.0.1:3306/afs_cms?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&rewriteBatchedStatements=true}"
+    username: "${MYSQL_USER:root}"
+    password: "${MYSQL_PASSWORD:}"
+    hikari:
+      maximum-pool-size: 12
+      minimum-idle: 2
+      connection-timeout: 10000
+  sql:
+    init:
+      mode: always
+      encoding: UTF-8
+      # DDL is idempotent by intent; MySQL lacks IF NOT EXISTS on indexes and added
+      # columns, so a re-run must tolerate "already exists" instead of aborting boot.
+      continue-on-error: true
+      schema-locations:
+        - classpath:db/mysql/local-schema.sql
+        - classpath:db/mysql/agent-schema.sql
+        - classpath:db/mysql/ai-schema.sql
+      data-locations: classpath:local/platform-case-data.sql,classpath:local/report-fixture-metrics.sql
+
+afs:
+  db:
+    dialect: mysql

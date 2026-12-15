@@ -99,3 +99,8 @@ CREATE INDEX IF NOT EXISTS google_data_campaign ON google_data(campaign_id, `dat
 CREATE INDEX IF NOT EXISTS meta_data_campaign ON meta_data(campaign_id, `date`);
 CREATE INDEX IF NOT EXISTS ad_data_ad ON ad_data(ad_id, day_time);
 CREATE INDEX IF NOT EXISTS feedback_site ON feedback(site, ctime);
+CREATE INDEX IF NOT EXISTS tiktok_data_channel ON tiktok_data(channel_id, `date`);
+CREATE INDEX IF NOT EXISTS taboola_data_channel ON taboola_data(channel_id, `date`);
+CREATE INDEX IF NOT EXISTS google_data_channel ON google_data(channel_id, `date`);
+CREATE INDEX IF NOT EXISTS meta_data_channel ON meta_data(channel_id, `date`);
+CREATE INDEX IF NOT EXISTS adsense_data_custom_channel ON adsense_data(custom_channel_id, `date`);

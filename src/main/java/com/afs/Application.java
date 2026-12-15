@@ -24,9 +24,13 @@ public class Application {
         app.addInitializers(context -> {
             var environment = context.getEnvironment();
             var profiles = environment.getActiveProfiles();
-            boolean localCms = Arrays.equals(profiles, new String[]{"local-cms"});
+            // local-cms may be combined with a storage profile (`local-cms,mysql`); the H2
+            // requirement only applies when no external database profile is active.
+            boolean storageOverride = Arrays.asList(profiles).contains("mysql");
+            boolean localCms = Arrays.asList(profiles).contains("local-cms");
             boolean local = localCms || Arrays.equals(profiles, new String[]{"agent-sim"});
-            if (localCms && (!"127.0.0.1".equals(environment.getProperty("server.address"))
+            if (localCms && !storageOverride
+                    && (!"127.0.0.1".equals(environment.getProperty("server.address"))
                     || !"jdbc:h2:file:./data/cms-local;MODE=MySQL;DATABASE_TO_LOWER=TRUE;NON_KEYWORDS=VALUE,USER"
                             .equals(environment.getProperty("spring.datasource.url")))) {
                 throw new IllegalStateException("local-cms requires loopback HTTP and the workspace H2 database");

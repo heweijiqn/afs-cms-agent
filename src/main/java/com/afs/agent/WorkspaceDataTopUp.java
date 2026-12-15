@@ -13,6 +13,7 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.annotation.Order;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,17 +35,32 @@ class WorkspaceDataTopUp implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(WorkspaceDataTopUp.class);
     private static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Shanghai");
     private static final int MAX_BACKFILL_DAYS = 45;
+    private static final long BACKGROUND_INTERVAL_MS = 30 * 60 * 1000L;
 
     private final JdbcTemplate db;
+    private final boolean enabled;
 
-    WorkspaceDataTopUp(JdbcTemplate db) {
+    WorkspaceDataTopUp(JdbcTemplate db,
+                       @Value("${afs.workspace.data-topup:true}") boolean enabled) {
         this.db = db;
+        this.enabled = enabled;
     }
 
     @Override
     public void run(ApplicationArguments args) {
+        if (!enabled) {
+            log.info("Data top-up disabled (afs.workspace.data-topup=false): reporting data stays "
+                    + "frozen at the newest stored day.");
+            return;
+        }
+        startBackgroundLoop();
         try {
-            topUp(false);
+            var result = topUp(false);
+            // Log the no-op path too: otherwise "no line in the log" is indistinguishable
+            // from "the job never ran", which is exactly the ambiguity this class caused.
+            if (Integer.parseInt(String.valueOf(result.getOrDefault("insertedDays", 0))) == 0) {
+                log.info("Data top-up: already current through {}", result.get("through"));
+            }
         } catch (Exception failure) {
             log.warn("Startup data top-up skipped: {}", failure.getMessage());
         }
@@ -53,6 +69,7 @@ class WorkspaceDataTopUp implements ApplicationRunner {
     /** Runs every six hours so a long-lived instance never serves week-old dashboards. */
     @Scheduled(fixedDelay = 6 * 60 * 60 * 1000L, initialDelay = 22 * 60 * 1000L)
     void scheduledTopUp() {
+        if (!enabled) return;
         try {
             topUp(false);
         } catch (Exception failure) {
@@ -123,6 +140,33 @@ class WorkspaceDataTopUp implements ApplicationRunner {
                     insertedDays, touchedCampaigns, today);
         }
         return Map.of("campaigns", touchedCampaigns, "insertedDays", insertedDays, "through", today.toString());
+    }
+
+
+    /**
+     * Polls every 30 minutes on a daemon thread. The work is idempotent and a no-op when the data
+     * is already current, so a short interval is cheaper than trying to land exactly on midnight.
+     */
+    private void startBackgroundLoop() {
+        Thread loop = new Thread(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(BACKGROUND_INTERVAL_MS);
+                    var result = topUp(false);
+                    if (Integer.parseInt(String.valueOf(result.getOrDefault("insertedDays", 0))) > 0) {
+                        log.info("Scheduled data top-up: {} days, newest day {}",
+                                result.get("insertedDays"), result.get("through"));
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Exception failure) {
+                    log.warn("Scheduled data top-up failed: {}", failure.getMessage());
+                }
+            }
+        }, "data-topup-loop");
+        loop.setDaemon(true);
+        loop.start();
     }
 
     private LocalDate latestDay(String campaignId) {

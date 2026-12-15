@@ -304,13 +304,16 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
 
     /** Drops the legacy {@code afs-placement-*} keys once the new {@code placement-*} key exists. */
     private void pruneLegacyPlacementKeys(String site) {
-        db.update("""
-                DELETE FROM config_item old
+        List<Long> legacy = db.queryForList("""
+                SELECT old.id FROM config_item old
                 WHERE old.site = ? AND old.name LIKE 'afs-placement-%'
                   AND EXISTS (SELECT 1 FROM config_item fresh
                               WHERE fresh.site = old.site
                                 AND fresh.name = REPLACE(old.name, 'afs-', ''))
-                """, site);
+                """, Long.class, site);
+        for (Long id : legacy) {
+            db.update("DELETE FROM config_item WHERE id = ?", id);
+        }
     }
 
     private void config(String site, String name, Object value) throws Exception {
@@ -374,11 +377,16 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
             if (siteIndex < 0 || siteIndex >= PlatformEconomics.SITE_COUNT) continue;
             bySite.get(siteIndex).add(row.withSlot(row.sequence() % PlatformEconomics.SLOTS_PER_SITE));
         }
-        // Add the 20 publishers that do not exist yet with their full 20-campaign build-out.
-        for (int siteIndex = PlatformExpansion.FIRST_SITE_INDEX; siteIndex < PlatformEconomics.SITE_COUNT; siteIndex++) {
+        // Top every publisher up to its full 20-campaign build-out. Earlier versions skipped a
+        // publisher as soon as it had any campaign, which left a fresh database (where an older
+        // bootstrap migration had created a first wave) permanently short of campaigns, while a
+        // database that had evolved through many migrations ended up complete.
+        for (int siteIndex = 0; siteIndex < PlatformEconomics.SITE_COUNT; siteIndex++) {
             List<CampaignRow> rows = bySite.get(siteIndex);
-            if (!rows.isEmpty()) continue; // already materialised by an earlier migration
+            java.util.Set<Integer> present = new java.util.HashSet<>();
+            for (CampaignRow row : rows) present.add(row.slot());
             for (int slot = 0; slot < PlatformEconomics.SLOTS_PER_SITE; slot++) {
+                if (present.contains(slot)) continue;
                 int sequence = siteIndex * PlatformEconomics.SLOTS_PER_SITE + slot;
                 rows.add(new CampaignRow(sequence, "afs-campaign-" + "%03d".formatted(sequence + 1),
                         "afs-article-%03d".formatted(sequence + 1), channelId(sequence),

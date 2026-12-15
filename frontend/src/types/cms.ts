@@ -11,6 +11,7 @@ export type RouteView =
   | "dictionaries"
   | "feedback"
   | "agent"
+  | "ai"
   | "vault"
   | "dimensions"
   | "system"
@@ -93,6 +94,7 @@ export const ROUTE_TITLES: Record<RouteView, string> = {
   dictionaries: "基础资料",
   feedback: "用户反馈",
   agent: "智能体工作台",
+  ai: "AI 能力中心",
   vault: "渠道密钥",
   dimensions: "多维报表",
   system: "系统运维",
@@ -112,7 +114,8 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     group: "智能优化",
     items: [
-      { id: "agent", label: "智能体工作台", icon: "✦" }
+      { id: "agent", label: "智能体工作台", icon: "✦" },
+      { id: "ai", label: "AI 能力中心", icon: "✧" }
     ]
   },
   {
