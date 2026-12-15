@@ -477,15 +477,35 @@ class RagService {
         return stats;
     }
 
-    /** Corpus fingerprint: changes whenever articles, feedback or ad copy are added or removed. */
+    /**
+     * Corpus fingerprint: content-sensitive (article ids/titles, feedback values, ad copy), so a
+     * migration that replaces campaigns without changing row counts still triggers a rebuild.
+     */
     String corpusFingerprint() {
         Integer articles = db.queryForObject("SELECT COUNT(*) FROM article_info WHERE partner = 'AFS Media'",
                 Integer.class);
         Integer feedback = db.queryForObject("SELECT COUNT(*) FROM feedback", Integer.class);
         Integer copy = db.queryForObject("SELECT COUNT(*) FROM ad_text", Integer.class);
+        final int[] hash = {17};
+        db.query("SELECT article_id, title FROM article_info WHERE partner = 'AFS Media' ORDER BY article_id",
+                (rs, rowNum) -> {
+                    hash[0] = 31 * hash[0] + String.valueOf(rs.getString("article_id")).hashCode();
+                    hash[0] = 31 * hash[0] + String.valueOf(rs.getString("title")).hashCode();
+                    return null;
+                });
+        db.query("SELECT site, CAST(`value` AS VARCHAR) AS v FROM feedback ORDER BY id", (rs, rowNum) -> {
+            hash[0] = 31 * hash[0] + String.valueOf(rs.getString("site")).hashCode();
+            hash[0] = 31 * hash[0] + String.valueOf(rs.getString("v")).hashCode();
+            return null;
+        });
+        db.query("SELECT name, CAST(ad_text AS VARCHAR) AS v FROM ad_text ORDER BY name", (rs, rowNum) -> {
+            hash[0] = 31 * hash[0] + String.valueOf(rs.getString("name")).hashCode();
+            hash[0] = 31 * hash[0] + String.valueOf(rs.getString("v")).hashCode();
+            return null;
+        });
         String raw = (articles == null ? 0 : articles) + ":" + (feedback == null ? 0 : feedback)
                 + ":" + (copy == null ? 0 : copy);
-        return Integer.toHexString(raw.hashCode()) + "-" + raw;
+        return Integer.toHexString(hash[0]) + "-" + raw;
     }
 
     boolean indexStale() {

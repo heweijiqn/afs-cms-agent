@@ -38,7 +38,7 @@ import org.springframework.transaction.annotation.Transactional;
         name = "afs.workspace.realistic-data", havingValue = "true")
 class RealisticWorkspaceExpansion implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(RealisticWorkspaceExpansion.class);
-    static final String MIGRATION = "realistic-workspace-expansion-v37";
+    static final String MIGRATION = "realistic-workspace-expansion-v39";
     private static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Shanghai");
 
     private final JdbcTemplate db;
@@ -79,8 +79,8 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
                     created++;
                 }
                 refreshCampaign(siteIndex, row, window);
-                boolean historicalSample = !row.active() && row.slot() == 3
-                        && window.end().isAfter(end.minusDays(400));
+                boolean historicalSample = !row.active()
+                        && Math.floorMod(row.sequence() * 7 + 1, 31) == 0;
                 if (row.active() || historicalSample) {
                     runCandidates.add(new SeedRunCandidate(
                             PlatformEconomics.siteCode(siteIndex), row.channelId(), row.campaignId(),
@@ -299,6 +299,22 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
                 }
             }
             pruneLegacyPlacementKeys(site);
+            java.util.Set<String> keepPlacements = new java.util.HashSet<>();
+            for (CampaignRow row : rows) {
+                keepPlacements.add("placement-" + row.adId().substring(row.adId().lastIndexOf('-') + 1));
+            }
+            List<Long> stalePlacements = new ArrayList<>();
+            db.query("SELECT id, name FROM config_item WHERE site = ? AND name LIKE 'placement-%'", (rs, idx) -> {
+                if (!keepPlacements.contains(rs.getString("name"))) stalePlacements.add(rs.getLong("id"));
+                return null;
+            }, site);
+            for (Long id : stalePlacements) db.update("DELETE FROM config_item WHERE id = ?", id);
+            db.update("""
+                    DELETE FROM adsense_channel
+                    WHERE pub_id = ? AND channel_id NOT IN (
+                        SELECT channel_id FROM ad_resource WHERE article_id LIKE 'afs-article-%' AND partner = ?
+                    )
+                    """, publisherId(siteIndex), PlatformEconomics.PARTNER);
         }
     }
 
@@ -341,6 +357,36 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
      * Removes ad-copy rows that belong to the seed corpus but no longer match a live campaign,
      * so the earlier version of this fixture cannot leave orphaned duplicate copy behind.
      */
+
+    /**
+     * Removes a generated campaign that is no longer part of its publisher's portfolio, together
+     * with the rows this migration owns. Manually-created data is untouched (seed campaigns are
+     * identified by {@code afs-article-*}).
+     */
+    private void pruneExcludedCampaign(int siteIndex, CampaignRow row) {
+        String campaignId = row.campaignId();
+        String articleId = row.articleId();
+        String channelId = row.channelId();
+        String site = PlatformEconomics.siteCode(siteIndex);
+        clearGeneratedDaily(row);
+        db.update("DELETE FROM tiktok_ad_group_info WHERE ad_resource_id = ?", campaignId);
+        db.update("DELETE FROM ad_text WHERE name = ? OR name = ?",
+                row.campaign() == null ? "" : row.campaign(),
+                PlatformEconomics.campaignName(siteIndex, row.slot()));
+        db.update("DELETE FROM ad_info WHERE ad_id = ?", row.adId());
+        db.update("DELETE FROM ad_material WHERE ad_material_id = ?", row.materialId());
+        db.update("DELETE FROM keyword_report_data WHERE article_id = ?", articleId);
+        db.update("DELETE FROM google_bigquery_keyword_data WHERE article_id = ?", articleId);
+        db.update("DELETE FROM crawl_content WHERE fid = ?",
+                "afs-crawl-%03d".formatted(row.sequence() + 1));
+        db.update("DELETE FROM article_info WHERE article_id = ?", articleId);
+        db.update("DELETE FROM local_api_setting WHERE kind = 'report' AND site = ? AND name = ?",
+                site, channelId);
+        db.update("DELETE FROM adsense_channel WHERE pub_id = ? AND channel_id = ?",
+                publisherId(siteIndex), channelId);
+        db.update("DELETE FROM ad_resource WHERE ad_resource_id = ?", campaignId);
+    }
+
     private void purgeStaleAdCopy() {
         List<String> live = db.queryForList("""
                 SELECT campaign FROM ad_resource
@@ -372,20 +418,26 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
                 rs.getString("campaign"), rs.getString("ad_platform"),
                 rs.getString("ad_platform_info"), rs.getString("ad_platform_state"),
                 rs.getString("state"), rs.getTimestamp("ctime"), true), PlatformEconomics.PARTNER);
+        int pruned = 0;
         for (CampaignRow row : existing) {
             int siteIndex = row.sequence() / PlatformEconomics.SLOTS_PER_SITE;
             if (siteIndex < 0 || siteIndex >= PlatformEconomics.SITE_COUNT) continue;
-            bySite.get(siteIndex).add(row.withSlot(row.sequence() % PlatformEconomics.SLOTS_PER_SITE));
+            int slot = row.sequence() % PlatformEconomics.SLOTS_PER_SITE;
+            if (!PlatformEconomics.slotsForSite(siteIndex).contains(slot)) {
+                pruneExcludedCampaign(siteIndex, row.withSlot(slot));
+                pruned++;
+                continue;
+            }
+            bySite.get(siteIndex).add(row.withSlot(slot));
         }
-        // Top every publisher up to its full 20-campaign build-out. Earlier versions skipped a
-        // publisher as soon as it had any campaign, which left a fresh database (where an older
-        // bootstrap migration had created a first wave) permanently short of campaigns, while a
-        // database that had evolved through many migrations ended up complete.
+        if (pruned > 0) log.info("Pruned {} campaigns outside the varied portfolio plan", pruned);
+        // Top each publisher up to its plan (the plan itself varies from 11 to 20 campaigns; an
+        // earlier version forced every publisher to exactly 20).
         for (int siteIndex = 0; siteIndex < PlatformEconomics.SITE_COUNT; siteIndex++) {
             List<CampaignRow> rows = bySite.get(siteIndex);
             java.util.Set<Integer> present = new java.util.HashSet<>();
             for (CampaignRow row : rows) present.add(row.slot());
-            for (int slot = 0; slot < PlatformEconomics.SLOTS_PER_SITE; slot++) {
+            for (int slot : PlatformEconomics.slotsForSite(siteIndex)) {
                 if (present.contains(slot)) continue;
                 int sequence = siteIndex * PlatformEconomics.SLOTS_PER_SITE + slot;
                 rows.add(new CampaignRow(sequence, "afs-campaign-" + "%03d".formatted(sequence + 1),
@@ -442,6 +494,8 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
                 VALUES (?, ?, ?, 1.0, 1, 1, 1)
                 """, row.adId(), appId(siteIndex), content.title());
 
+        db.update("DELETE FROM adsense_channel WHERE pub_id = ? AND channel_id = ?",
+                publisherId(siteIndex), row.channelId());
         db.update("""
                 INSERT INTO adsense_channel (pub_id, channel_id, state, status) VALUES (?, ?, ?, 1)
                 """, publisherId(siteIndex), row.channelId(),
@@ -1202,7 +1256,8 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
         }
 
         boolean active() {
-            return slot <= 15;
+            int siteIndex = sequence / PlatformEconomics.SLOTS_PER_SITE;
+            return PlatformEconomics.isRunningActive(siteIndex, slot);
         }
     }
 }

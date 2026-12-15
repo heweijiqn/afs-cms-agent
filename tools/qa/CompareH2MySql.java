@@ -15,7 +15,7 @@ public class CompareH2MySql {
             "taboola_data", "ad_data", "ad_info", "app_info", "adsense_account", "adsense_channel",
             "config_item", "report_data_config", "local_api_setting", "channel_credential",
             "ad_resource_rule", "user", "user_access", "category", "category_child",
-            "author_category_map", "local_migration", "public_ad_case_metric", "feedback",
+            "author_category_map", "public_ad_case_metric", "feedback",
             "ai_rag_chunk", "ai_prompt_template", "ai_eval_suite", "ai_eval_case"
     );
 

@@ -8,7 +8,11 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Random;
 
@@ -21,6 +25,90 @@ final class PlatformEconomics {
     static final int SITE_COUNT = 32;
     static final int SLOTS_PER_SITE = 20;
     static final int ACTIVE_DAYS = 14;
+
+    /**
+     * Portfolio size per publisher. Real books are uneven: a mature publisher runs close to a full
+     * account while a newer or weaker one carries fewer campaigns. Counts intentionally do not
+     * average to a round number (total 508, not 640).
+     */
+    private static final int[] SITE_CAMPAIGN_COUNTS = {
+            18, 14, 20, 12, 16, 19, 13, 20, 15, 11, 17, 14, 20, 16, 12, 19,
+            18, 13, 20, 15, 11, 17, 14, 19, 16, 12, 20, 13, 18, 15, 17, 14
+    };
+
+    /** Deterministic per-publisher plan: which slots exist and what each slot is doing. */
+    record SitePlan(int siteIndex, List<Integer> slots, Set<Integer> active, Set<Integer> auditing,
+                    Set<Integer> rejected, int unboundSlot) {}
+
+    private static volatile SitePlan[] SITE_PLANS;
+
+    private static SitePlan[] buildSitePlans() {
+        int[] auditCounts = {1, 0, 2, 0, 1, 0, 0, 1, 2, 0, 1, 0, 0, 2, 1, 0,
+                1, 0, 2, 0, 0, 1, 0, 1, 2, 0, 0, 1, 0, 2, 0, 1};
+        int[] rejectCounts = {0, 1, 0, 2, 0, 0, 1, 0, 0, 1, 0, 2, 0, 0, 1, 0,
+                0, 2, 0, 1, 0, 0, 1, 0, 0, 1, 2, 0, 1, 0, 0, 0};
+        SitePlan[] plans = new SitePlan[SITE_COUNT];
+        for (int site = 0; site < SITE_COUNT; site++) {
+            int count = SITE_CAMPAIGN_COUNTS[site];
+            // Always keep one campaign per subtopic (slots 0..subtopicCount-1 map one-to-one) so a
+            // smaller portfolio does not silently drop an entire topic from the content corpus.
+            int subtopicCount = Math.min(count, vertical(site).subtopics().size());
+            List<Integer> chosen = new ArrayList<>();
+            for (int slot = 0; slot < subtopicCount; slot++) chosen.add(slot);
+            List<Integer> rest = new ArrayList<>();
+            for (int slot = subtopicCount; slot < SLOTS_PER_SITE; slot++) rest.add(slot);
+            Collections.shuffle(rest, new Random(20_261_215L + site * 997L));
+            chosen.addAll(rest.subList(0, count - chosen.size()));
+            Collections.sort(chosen);
+
+            int auditCount = Math.min(auditCounts[site], count - 1);
+            int rejectCount = Math.min(rejectCounts[site], count - 1 - auditCount);
+            List<Integer> pool = new ArrayList<>(chosen);
+            Collections.shuffle(pool, new Random(20_261_215L + site * 1999L));
+            Set<Integer> auditing = new LinkedHashSet<>(pool.subList(0, auditCount));
+            Set<Integer> rejected = new LinkedHashSet<>(pool.subList(auditCount, auditCount + rejectCount));
+            List<Integer> remaining = new ArrayList<>(pool.subList(auditCount + rejectCount, count));
+            int activeCount = Math.max(3, Math.min(remaining.size(),
+                    4 + Math.floorMod(site * 5 + count, 7)));
+            Set<Integer> active = new LinkedHashSet<>(remaining.subList(0, activeCount));
+            int unbound = active.stream().mapToInt(Integer::intValue).max().orElse(-1);
+            plans[site] = new SitePlan(site, List.copyOf(chosen), Set.copyOf(active),
+                    Set.copyOf(auditing), Set.copyOf(rejected), unbound);
+        }
+        return plans;
+    }
+
+    static SitePlan planFor(int siteIndex) {
+        SitePlan[] plans = SITE_PLANS;
+        if (plans == null) {
+            synchronized (PlatformEconomics.class) {
+                plans = SITE_PLANS;
+                if (plans == null) {
+                    plans = buildSitePlans();
+                    SITE_PLANS = plans;
+                }
+            }
+        }
+        return plans[Math.floorMod(siteIndex, SITE_COUNT)];
+    }
+
+    /** Slots that actually exist for a publisher (sorted, varied by publisher). */
+    static List<Integer> slotsForSite(int siteIndex) {
+        return planFor(siteIndex).slots();
+    }
+
+    /**
+     * Deterministic delivery gaps. Platform campaigns do not all deliver every calendar day:
+     * ~4% random dark days plus a subset that pauses on weekends. This makes daily row counts and
+     * traffic volumes uneven while keeping totals reconcilable.
+     */
+    static boolean deliversOn(int siteIndex, int slot, LocalDate date) {
+        int seq = siteIndex * SLOTS_PER_SITE + slot;
+        long hash = Math.floorMod(seq * 7_919L + date.toEpochDay() * 104_729L + siteIndex * 31L, 100L);
+        if (hash < 4) return false;
+        boolean weekend = date.getDayOfWeek() == DayOfWeek.SATURDAY || date.getDayOfWeek() == DayOfWeek.SUNDAY;
+        return !(weekend && Math.floorMod(seq * 3 + siteIndex, 9) == 0);
+    }
     static final String PARTNER = "AFS Media";
     static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Shanghai");
 
@@ -1186,63 +1274,67 @@ final class PlatformEconomics {
     record CampaignWindow(LocalDate start, LocalDate end, boolean live) {}
 
     /**
-     * Spreads 640 campaign windows across 2023-03 .. today instead of stacking everything into
-     * one fortnight. Roughly 30% of the book is still live (so today's dashboards and the AI
-     * scanner have work to do), the rest ended at various points in the past.
+     * Campaign windows are portfolio-driven rather than slot-arithmetic: each publisher's plan
+     * decides which campaigns are live, which ended earlier in history, and which are in review.
+     * Live campaigns end today; historical ones are spread across the whole range.
      */
     static CampaignWindow windowFor(int siteIndex, int slot) {
         LocalDate today = LocalDate.now(REPORT_ZONE);
         int seq = siteIndex * SLOTS_PER_SITE + slot;
-        // Review states are current work, not history: a campaign cannot sit in audit since 2023.
-        if (slot == 18 || slot == 19) {
-            LocalDate reviewEnd = today.minusDays(slot == 18 ? 1 : 9);
-            return new CampaignWindow(reviewEnd.minusDays(2), reviewEnd, false);
+        SitePlan plan = planFor(siteIndex);
+        if (plan.auditing().contains(slot) || plan.rejected().contains(slot)) {
+            // Review states are current work, not history: a campaign cannot sit in audit since 2023.
+            LocalDate reviewEnd = today.minusDays(1 + Math.floorMod(seq * 3, 9));
+            int length = 2 + Math.floorMod(seq, 4);
+            return new CampaignWindow(reviewEnd.minusDays(length - 1), reviewEnd, false);
         }
         long span = ChronoUnit.DAYS.between(HISTORY_START, today);
-        long length;
-        LocalDate end;
-        if (Math.floorMod(seq, 10) < 4) {
-            // Currently delivering: launched 30-70 days ago, most still live today.
-            length = 30 + Math.floorMod(seq * 7, 41);
-            end = today.minusDays(Math.floorMod(seq, 3));
-        } else {
-            // Finished earlier in the history, evenly spread over the whole range.
-            length = 25 + Math.floorMod(seq * 11, 41);
-            long offset = 75 + Math.floorMod(seq * 137L, Math.max(1, span - 110));
-            end = HISTORY_START.plusDays(offset);
+        if (plan.active().contains(slot)) {
+            int length = 28 + Math.floorMod(seq * 7, 47);
+            LocalDate end = today;
+            LocalDate start = end.minusDays(length - 1);
+            if (start.isBefore(HISTORY_START)) start = HISTORY_START;
+            return new CampaignWindow(start, end, true);
         }
-        LocalDate windowStart = end.minusDays(length - 1);
-        if (windowStart.isBefore(HISTORY_START)) windowStart = HISTORY_START;
-        boolean live = !end.isBefore(today.minusDays(2));
-        return new CampaignWindow(windowStart, end, live);
+        // Finished earlier in the history, spread by a per-campaign offset.
+        int length = 18 + Math.floorMod(seq * 11, 48);
+        long maxOffset = Math.max(51, span - 12);
+        long offset = 45 + Math.floorMod(seq * 137L + siteIndex * 17L, Math.max(1, maxOffset - 45));
+        LocalDate end = HISTORY_START.plusDays(Math.min(offset, Math.max(0, span - 8)));
+        LocalDate start = end.minusDays(length - 1);
+        if (start.isBefore(HISTORY_START)) start = HISTORY_START;
+        return new CampaignWindow(start, end, false);
     }
 
     static LocalDate windowEnd(int siteIndex, int slot) {
         return windowFor(siteIndex, slot).end();
     }
 
-    /** Slot 18 is waiting for platform review and slot 19 was rejected; everything else trades. */
     static String campaignState(int siteIndex, int slot) {
-        if (slot == 18) return "AUDITING";
-        if (slot == 19) return "REJECT";
-        return windowFor(siteIndex, slot).live() ? "PASS" : "ARCHIVE";
+        SitePlan plan = planFor(siteIndex);
+        if (plan.auditing().contains(slot)) return "AUDITING";
+        if (plan.rejected().contains(slot)) return "REJECT";
+        return plan.active().contains(slot) ? "PASS" : "ARCHIVE";
     }
 
     static boolean isRunningActive(int siteIndex, int slot) {
-        return slot < 18 && windowFor(siteIndex, slot).live();
+        return planFor(siteIndex).active().contains(slot);
     }
 
     static boolean isReadyToPublish(int siteIndex, int slot) {
-        return slot == 18;
+        return planFor(siteIndex).auditing().contains(slot);
     }
 
     static boolean isRuleIntentionallyUnbound(int siteIndex, int slot) {
-        // Leave 1 live campaign per site unbound so the AI anomaly scanner still finds RULE_UNBOUND.
-        return slot == 17;
+        // Leave one live campaign per publisher unbound so the AI anomaly scanner still finds
+        // RULE_UNBOUND; which slot is unbound varies by publisher.
+        return slot == planFor(siteIndex).unboundSlot();
     }
 
     static String ruleKeyForCampaign(int siteIndex, int slot) {
-        if (isRuleIntentionallyUnbound(siteIndex, slot) || slot >= 18) return null;
+        SitePlan plan = planFor(siteIndex);
+        if (isRuleIntentionallyUnbound(siteIndex, slot) || plan.auditing().contains(slot)
+                || plan.rejected().contains(slot)) return null;
         String platform = vertical(siteIndex).platform();
         int bucket = Math.floorMod(slot + siteIndex, 4);
         return switch (platform) {
@@ -1485,6 +1577,7 @@ final class PlatformEconomics {
         List<DailyRow> rows = new ArrayList<>(days);
         for (int d = 0; d < days; d++) {
             LocalDate date = start.plusDays(d);
+            if (!deliversOn(siteIndex, slot, date)) continue;
             DayOfWeek dow = date.getDayOfWeek();
             boolean weekend = dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY;
             double dowVol = weekend
