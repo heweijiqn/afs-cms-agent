@@ -1,7 +1,8 @@
-# Register the two Windows scheduled tasks that keep the local workspace unattended:
+# Register the Windows scheduled tasks that keep the local workspace unattended:
 #
-#   AFS-CMS-Watchdog  at logon        -> tools\watchdog.ps1 (Docker Desktop/containers + app health)
-#   AFS-CMS-Backup    daily at 03:30  -> tools\backup-databases.ps1 (MySQL + pgvector + H2 snapshot)
+#   AFS-CMS-Watchdog    at logon        -> tools\watchdog.ps1 (Docker Desktop/containers + app health)
+#   AFS-CMS-Backup      daily at 03:30  -> tools\backup-databases.ps1 (MySQL + pgvector + H2 snapshot)
+#   AFS-CMS-H2-TopUp    daily at 00:45  -> tools\topup-h2.ps1 (daily H2 fallback top-up + history growth)
 #
 # Run from an elevated PowerShell if Task Scheduler refuses to create per-user tasks:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\install-autostart.ps1
@@ -13,7 +14,9 @@ param(
     [switch]$Uninstall,
     [switch]$SkipWatchdog,
     [switch]$SkipBackup,
-    [string]$BackupAt = "03:30"
+    [string]$BackupAt = "03:30",
+    [switch]$SkipH2TopUp,
+    [string]$H2TopUpAt = "00:45"
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,9 +24,10 @@ $root = Split-Path -Parent $PSScriptRoot
 $user = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
 $watchdogTask = "AFS-CMS-Watchdog"
 $backupTask = "AFS-CMS-Backup"
+$h2Task = "AFS-CMS-H2-TopUp"
 
 if ($Uninstall) {
-    foreach ($name in @($watchdogTask, $backupTask)) {
+    foreach ($name in @($watchdogTask, $backupTask, $h2Task)) {
         $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
         if ($task) {
             Unregister-ScheduledTask -TaskName $name -Confirm:$false
@@ -72,7 +76,22 @@ if (-not $SkipBackup) {
     Write-Host "Registered $backupTask (daily at $BackupAt, user $user)"
 }
 
+
+# ---------------------------------------------------------------- H2 daily top-up
+if (-not $SkipH2TopUp) {
+    $h2Script = Join-Path $root "tools\topup-h2.ps1"
+    if (-not (Test-Path $h2Script)) { throw "missing $h2Script" }
+    $action = New-ScheduledTaskAction -Execute "powershell.exe" `
+        -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$h2Script`""
+    $trigger = New-ScheduledTaskTrigger -Daily -At $H2TopUpAt
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $h2Task -Action $action -Trigger $trigger -Settings $settings `
+        -Principal (New-TaskPrincipal) -Description "Daily top-up and random history growth for the H2 fallback database" -Force | Out-Null
+    Write-Host "Registered $h2Task (daily at $H2TopUpAt, user $user)"
+}
+
 Write-Host "`nScheduled tasks:"
-Get-ScheduledTask -TaskName $watchdogTask,$backupTask -ErrorAction SilentlyContinue |
+Get-ScheduledTask -TaskName $watchdogTask,$backupTask,$h2Task -ErrorAction SilentlyContinue |
     Select-Object TaskName, State, @{n = "NextRun"; e = { (Get-ScheduledTaskInfo -TaskName $_.TaskName).NextRunTime } } |
     Format-Table -AutoSize

@@ -36,14 +36,21 @@ class WorkspaceDataTopUp implements ApplicationRunner {
     private static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Shanghai");
     private static final int MAX_BACKFILL_DAYS = 45;
     private static final long BACKGROUND_INTERVAL_MS = 30 * 60 * 1000L;
+    private static final int GROWTH_MIN_DAYS = 3;
+    private static final int GROWTH_MAX_DAYS = 30;
+    private static final int GROWTH_CATCHUP_LIMIT_DAYS = 7;
+    private static final String GROWTH_MARKER_PREFIX = "data-growth-";
 
     private final JdbcTemplate db;
     private final boolean enabled;
+    private final boolean topupOnly;
 
     WorkspaceDataTopUp(JdbcTemplate db,
-                       @Value("${afs.workspace.data-topup:true}") boolean enabled) {
+                       @Value("${afs.workspace.data-topup:true}") boolean enabled,
+                       @Value("${afs.workspace.topup-only:false}") boolean topupOnly) {
         this.db = db;
         this.enabled = enabled;
+        this.topupOnly = topupOnly;
     }
 
     @Override
@@ -53,7 +60,7 @@ class WorkspaceDataTopUp implements ApplicationRunner {
                     + "frozen at the newest stored day.");
             return;
         }
-        startBackgroundLoop();
+        if (!topupOnly) startBackgroundLoop();
         try {
             var result = topUp(false);
             // Log the no-op path too: otherwise "no line in the log" is indistinguishable
@@ -61,8 +68,13 @@ class WorkspaceDataTopUp implements ApplicationRunner {
             if (Integer.parseInt(String.valueOf(result.getOrDefault("insertedDays", 0))) == 0) {
                 log.info("Data top-up: already current through {}", result.get("through"));
             }
+            if (topupOnly) {
+                log.info("Top-up-only mode completed; exiting");
+                System.exit(0);
+            }
         } catch (Exception failure) {
             log.warn("Startup data top-up skipped: {}", failure.getMessage());
+            if (topupOnly) System.exit(1);
         }
     }
 
@@ -93,15 +105,8 @@ class WorkspaceDataTopUp implements ApplicationRunner {
             String campaignId = String.valueOf(campaign.get("ad_resource_id"));
             String articleId = String.valueOf(campaign.get("article_id"));
             if (!articleId.startsWith("afs-article-")) continue;
-            int sequence;
-            try {
-                sequence = Integer.parseInt(articleId.substring("afs-article-".length())) - 1;
-            } catch (NumberFormatException malformed) {
-                continue;
-            }
-            int siteIndex = sequence / PlatformEconomics.SLOTS_PER_SITE;
-            int slot = sequence % PlatformEconomics.SLOTS_PER_SITE;
-            if (siteIndex < 0 || siteIndex >= PlatformEconomics.SITE_COUNT) continue;
+            int sequence = sequenceOf(articleId);
+            if (sequence < 0) continue;
 
             LocalDate latest = latestDay(campaignId);
             if (latest == null) continue;
@@ -110,37 +115,129 @@ class WorkspaceDataTopUp implements ApplicationRunner {
             if (from.isBefore(today.minusDays(MAX_BACKFILL_DAYS))) from = today.minusDays(MAX_BACKFILL_DAYS);
             if (from.isAfter(today)) continue;
 
-            int days = (int) java.time.temporal.ChronoUnit.DAYS.between(from, today) + 1;
-            var series = PlatformEconomics.generateDailySeries(siteIndex, slot, from, days);
-            String platform = PlatformEconomics.vertical(siteIndex).platform();
-            String channelId = String.valueOf(campaign.get("channel_id"));
-            String country = String.valueOf(campaign.get("country"));
-            String campaignName = PlatformEconomics.campaignName(siteIndex, slot);
-            String landingUrl = PlatformEconomics.landingPageUrl(siteIndex, slot, channelId);
-            String accountId = PlatformEconomics.account(siteIndex).accountId();
-            String publisher = "pub-" + (7_420_581_639_025_100L + (siteIndex + 1) * 137L);
-            String appId = "afs-app-%02d".formatted(siteIndex + 1);
-            String adId = "afs-ad-%03d".formatted(sequence + 1);
-            String site = PlatformEconomics.siteCode(siteIndex);
-
-            for (var day : series) {
-                String date = day.date().toString();
-                deleteDay(platform, campaignId, date, publisher, channelId, country, adId, day);
-                insertPlatformDay(platform, date, country, campaignId, campaignName, landingUrl,
-                        channelId, day, accountId);
-                insertAdsenseDay(publisher, channelId, campaignId, country, date, platform, day);
-                insertAdDataDay(appId, adId, site, country, date, platform, day);
-                insertedDays++;
-            }
-            refreshAggregates(campaignId);
+            int inserted = writeCampaignDays(campaign, from, today, true, true);
+            insertedDays += inserted;
             touchedCampaigns++;
         }
+        int growthRows = growHistories(today, campaigns);
         if (insertedDays > 0) {
             log.info("Data top-up: {} campaign-days across {} live campaigns, newest day {}",
                     insertedDays, touchedCampaigns, today);
         }
-        return Map.of("campaigns", touchedCampaigns, "insertedDays", insertedDays,
-                "campaignDays", insertedDays, "through", today.toString());
+        int totalRows = insertedDays + growthRows;
+        return Map.of("campaigns", touchedCampaigns, "insertedDays", totalRows,
+                "campaignDays", totalRows, "topupDays", insertedDays,
+                "growthDays", growthRows, "through", today.toString());
+    }
+
+    /** Random-but-deterministic number of historical days added on a calendar date (3..30). */
+    static int growthDays(LocalDate date) {
+        int span = GROWTH_MAX_DAYS - GROWTH_MIN_DAYS + 1;
+        return GROWTH_MIN_DAYS + Math.floorMod(date.toEpochDay() * 37L + 11L, span);
+    }
+
+    /**
+     * Adds N(date) older days to every live campaign for each unprocessed calendar date. Both
+     * MySQL and H2 run the same deterministic rule, so their histories stay aligned; archive,
+     * review and rejected campaigns keep their original windows.
+     */
+    private int growHistories(LocalDate today, List<Map<String, Object>> campaigns) {
+        LocalDate last = lastGrowthDate();
+        LocalDate first = last == null ? today : last.plusDays(1);
+        LocalDate earliestAllowed = today.minusDays(GROWTH_CATCHUP_LIMIT_DAYS - 1);
+        if (first.isBefore(earliestAllowed)) first = earliestAllowed;
+        if (first.isAfter(today)) return 0;
+        int totalRows = 0;
+        java.util.Set<String> refreshIds = new java.util.LinkedHashSet<>();
+        for (LocalDate date = first; !date.isAfter(today); date = date.plusDays(1)) {
+            int days = growthDays(date);
+            int rows = 0;
+            int touched = 0;
+            for (Map<String, Object> campaign : campaigns) {
+                String campaignId = String.valueOf(campaign.get("ad_resource_id"));
+                LocalDate earliest = earliestDay(campaignId);
+                if (earliest == null) continue;
+                // Growth always prepends dates before the current earliest row, so no delete is
+                // needed; aggregate rollups are refreshed once per campaign after the loop.
+                int inserted = writeCampaignDays(campaign, earliest.minusDays(days), earliest.minusDays(1), false, false);
+                if (inserted > 0) {
+                    rows += inserted;
+                    touched++;
+                    refreshIds.add(campaignId);
+                }
+            }
+            db.update("INSERT INTO local_migration(name) VALUES (?)", GROWTH_MARKER_PREFIX + date);
+            totalRows += rows;
+            log.info("Daily data growth: +{} days × {} live campaigns = {} campaign-days ({})",
+                    days, touched, rows, date);
+        }
+        for (String campaignId : refreshIds) refreshAggregates(campaignId);
+        return totalRows;
+    }
+
+    private int writeCampaignDays(Map<String, Object> campaign, LocalDate from, LocalDate through,
+                                  boolean overwrite, boolean refresh) {
+        if (from.isAfter(through)) return 0;
+        String campaignId = String.valueOf(campaign.get("ad_resource_id"));
+        int sequence = sequenceOf(String.valueOf(campaign.get("article_id")));
+        if (sequence < 0) return 0;
+        int siteIndex = sequence / PlatformEconomics.SLOTS_PER_SITE;
+        int slot = sequence % PlatformEconomics.SLOTS_PER_SITE;
+        if (siteIndex < 0 || siteIndex >= PlatformEconomics.SITE_COUNT) return 0;
+
+        int days = (int) java.time.temporal.ChronoUnit.DAYS.between(from, through) + 1;
+        var series = PlatformEconomics.generateDailySeries(siteIndex, slot, from, days);
+        String platform = PlatformEconomics.vertical(siteIndex).platform();
+        String channelId = String.valueOf(campaign.get("channel_id"));
+        String country = String.valueOf(campaign.get("country"));
+        String campaignName = PlatformEconomics.campaignName(siteIndex, slot);
+        String landingUrl = PlatformEconomics.landingPageUrl(siteIndex, slot, channelId);
+        String accountId = PlatformEconomics.account(siteIndex).accountId();
+        String publisher = "pub-" + (7_420_581_639_025_100L + (siteIndex + 1) * 137L);
+        String appId = "afs-app-%02d".formatted(siteIndex + 1);
+        String adId = "afs-ad-%03d".formatted(sequence + 1);
+        String site = PlatformEconomics.siteCode(siteIndex);
+
+        int inserted = 0;
+        for (var day : series) {
+            String date = day.date().toString();
+            if (overwrite) {
+                deleteDay(platform, campaignId, date, publisher, channelId, country, adId, day);
+            }
+            insertPlatformDay(platform, date, country, campaignId, campaignName, landingUrl,
+                    channelId, day, accountId);
+            insertAdsenseDay(publisher, channelId, campaignId, country, date, platform, day);
+            insertAdDataDay(appId, adId, site, country, date, platform, day);
+            inserted++;
+        }
+        if (refresh && inserted > 0) refreshAggregates(campaignId);
+        return inserted;
+    }
+
+    private static int sequenceOf(String articleId) {
+        if (articleId == null || !articleId.startsWith("afs-article-")) return -1;
+        try {
+            return Integer.parseInt(articleId.substring("afs-article-".length())) - 1;
+        } catch (NumberFormatException malformed) {
+            return -1;
+        }
+    }
+
+    private LocalDate earliestDay(String campaignId) {
+        String earliest = db.query("SELECT MIN(`date`) FROM adsense_data WHERE ad_resource_id = ?",
+                rs -> rs.next() ? rs.getString(1) : null, campaignId);
+        return earliest == null || earliest.isBlank() ? null : LocalDate.parse(earliest);
+    }
+
+    private LocalDate lastGrowthDate() {
+        String marker = db.query("SELECT MAX(name) FROM local_migration WHERE name LIKE ?",
+                rs -> rs.next() ? rs.getString(1) : null, GROWTH_MARKER_PREFIX + "%");
+        if (marker == null || !marker.startsWith(GROWTH_MARKER_PREFIX)) return null;
+        try {
+            return LocalDate.parse(marker.substring(GROWTH_MARKER_PREFIX.length()));
+        } catch (Exception malformed) {
+            return null;
+        }
     }
 
 
