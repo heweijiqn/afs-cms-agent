@@ -136,10 +136,11 @@ class WorkspaceDataTopUp implements ApplicationRunner {
             touchedCampaigns++;
         }
         if (insertedDays > 0) {
-            log.info("Data top-up: {} days across {} live campaigns, newest day {}",
+            log.info("Data top-up: {} campaign-days across {} live campaigns, newest day {}",
                     insertedDays, touchedCampaigns, today);
         }
-        return Map.of("campaigns", touchedCampaigns, "insertedDays", insertedDays, "through", today.toString());
+        return Map.of("campaigns", touchedCampaigns, "insertedDays", insertedDays,
+                "campaignDays", insertedDays, "through", today.toString());
     }
 
 
@@ -154,7 +155,7 @@ class WorkspaceDataTopUp implements ApplicationRunner {
                     Thread.sleep(BACKGROUND_INTERVAL_MS);
                     var result = topUp(false);
                     if (Integer.parseInt(String.valueOf(result.getOrDefault("insertedDays", 0))) > 0) {
-                        log.info("Scheduled data top-up: {} days, newest day {}",
+                        log.info("Scheduled data top-up: {} campaign-days, newest day {}",
                                 result.get("insertedDays"), result.get("through"));
                     }
                 } catch (InterruptedException interrupted) {
