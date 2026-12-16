@@ -4,6 +4,8 @@
 #   AFS-CMS-Backup      daily at 03:30  -> tools\backup-databases.ps1 (MySQL + pgvector + H2 snapshot)
 #   AFS-CMS-H2-TopUp    daily at 00:45  -> tools\topup-h2.ps1 (daily H2 fallback top-up + history growth)
 #
+# All tasks go through tools\run-hidden.vbs so no PowerShell/Windows Terminal window appears.
+#
 # Run from an elevated PowerShell if Task Scheduler refuses to create per-user tasks:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\install-autostart.ps1
 #
@@ -43,12 +45,19 @@ function New-TaskPrincipal {
     New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 }
 
+# Windows Terminal can show a console even for `powershell.exe -WindowStyle Hidden`; launch every
+# scheduled script through WScript.Shell.Run(..., 0) so no window appears.
+$hiddenRunner = Join-Path $root "tools\run-hidden.vbs"
+if (-not (Test-Path $hiddenRunner)) { throw "missing $hiddenRunner" }
+function New-HiddenTaskAction([string]$Script) {
+    New-ScheduledTaskAction -Execute "wscript.exe" -Argument "//B //Nologo `"$hiddenRunner`" `"$Script`""
+}
+
 # ---------------------------------------------------------------- watchdog
 if (-not $SkipWatchdog) {
     $watchdogScript = Join-Path $root "tools\watchdog.ps1"
     if (-not (Test-Path $watchdogScript)) { throw "missing $watchdogScript" }
-    $action = New-ScheduledTaskAction -Execute "powershell.exe" `
-        -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$watchdogScript`""
+    $action = New-HiddenTaskAction $watchdogScript
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) `
@@ -66,8 +75,7 @@ if (-not $SkipWatchdog) {
 if (-not $SkipBackup) {
     $backupScript = Join-Path $root "tools\backup-databases.ps1"
     if (-not (Test-Path $backupScript)) { throw "missing $backupScript" }
-    $action = New-ScheduledTaskAction -Execute "powershell.exe" `
-        -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$backupScript`""
+    $action = New-HiddenTaskAction $backupScript
     $trigger = New-ScheduledTaskTrigger -Daily -At $BackupAt
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew
@@ -81,8 +89,7 @@ if (-not $SkipBackup) {
 if (-not $SkipH2TopUp) {
     $h2Script = Join-Path $root "tools\topup-h2.ps1"
     if (-not (Test-Path $h2Script)) { throw "missing $h2Script" }
-    $action = New-ScheduledTaskAction -Execute "powershell.exe" `
-        -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$h2Script`""
+    $action = New-HiddenTaskAction $h2Script
     $trigger = New-ScheduledTaskTrigger -Daily -At $H2TopUpAt
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew

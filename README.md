@@ -340,6 +340,7 @@ wscript.exe Start-LocalCms.vbs         # H2 单机模式（强制 memory 向量�
   （git-ignored，模板见 `.env.example`）；本机 MySQL/PG 密码已轮换为随机值。
 - `tools/watchdog.ps1` 由计划任务 `AFS-CMS-Watchdog` 登录时启动，60 秒巡检 Docker Desktop、两个容器和
   9901 健康检查，异常时自动重启；`tools/install-autostart.ps1` 可重复安装/卸载（`-Uninstall`）。
+  所有计划任务统一经 `tools/run-hidden.vbs`（WScript.Shell.Run 0）启动，不会弹出 PowerShell/Windows Terminal 窗口。
 - `tools/topup-h2.ps1` + 计划任务 `AFS-CMS-H2-TopUp`（每日 00:45）：以一次性 Spring Boot 运行打开 H2，
   补齐当天并回填与 MySQL 相同的 3–30 天历史；若 H2 应用本身在 9901 运行则自动跳过（其内置 top-up 已覆盖）。
 - `tools/backup-databases.ps1` + 计划任务 `AFS-CMS-Backup`（每日 03:30）：MySQL 压缩 dump、
