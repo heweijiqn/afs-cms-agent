@@ -2,8 +2,8 @@
 
 > **一句话**：一个能本地一键跑起来、把「AI 建议」变成「可验证、可拦截、可审计的投放方案」的广告投放中台。
 >
-> **不是 Demo 的证据**：45 个单元/集成测试全绿、72 项接口冒烟、41 项无头浏览器 UI 巡检、16 项 AI 平台自检；本地工作区已真实跑过 **79 次优化运行、561 个节点执行、
-> 412 次工具调用、150 万 token**；库里 **508 个活动**的真实数据（每站 11–20 个、在投 4–10 个不等）。
+> **不是 Demo 的证据**：58 个单元/集成测试全绿、72 项接口冒烟、41 项无头浏览器 UI 巡检、16 项 AI 平台自检；本地工作区已真实跑过 **79 次优化运行、582 个节点执行、
+> 412 次工具调用、155 万 token**；库里 **522 个活动 / 734 篇内容 / 468 条反馈**，而且每天都在长（1–3 个新活动、1–2 篇新文章、2–5 条新反馈）。
 >
 > Java 17 · Spring Boot 2.7 · MyBatis · LangGraph4j 1.5.14 · LangChain4j 1.0.1 · H2 / MySQL · React 18 + TypeScript
 >
@@ -46,8 +46,8 @@ flowchart TB
         end
     end
 
-    subgraph DATA["数据层（63 张表）"]
-        H2["H2 文件库：32 站点 / 508 活动<br/>21,500+ 行报表 / 1,378 个自然日"]
+    subgraph DATA["数据层（71 张表）"]
+        H2["H2 文件库 / MySQL：32 站点 / 522 活动<br/>40,261 行报表 / 1,384 个自然日（每日增长）"]
         MY["MySQL（生产 profile）"]
         LK["distributed_lock（DB 行锁）"]
     end
@@ -81,12 +81,14 @@ flowchart TB
 
 | 项 | 值 |
 | --- | --- |
-| 活动 | **508**（PASS 239 / ARCHIVE 231 / AUDITING 22 / REJECT 16）；每站 11–20 个，分布不均 |
-| 站点 | **32**（每站一个独立垂类；账号最多 20 个投放位，实际在册 11–20 个活动、在投 4–10 个） |
-| 报表 | **21,500** 行，覆盖 1,378 个自然日（2023-03-09 起）；最近一周每天 199–233 行不等（有停投日）；每天还会随机向前回填 3–30 天历史，总量持续增长 |
-| 文章 / 规则 / 渠道配置 | 710 / 12 / 672 |
-| 历史运行 | 79 次优化运行（25 待审批）、561 次节点执行、412 次工具调用、150 万 token |
-| 数据来源 | 工作区数据为**程序生成的种子数据**（`PlatformEconomics` 决定性生成，非平台回传）；`WorkspaceDataTopUp` 每 30 分钟把在投活动日报补齐到当天，并按日期确定性随机回填 3–30 天历史（MySQL 常驻；H2 由 `AFS-CMS-H2-TopUp` 每日 00:45 同步） |
+| 活动 | **522**（PASS 253 / ARCHIVE 231 / AUDITING 22 / REJECT 16）；每站初始 11–20 个，每天再新增 1–3 个 |
+| 站点 | **32**（每站一个独立垂类；账号最多 20 个投放位，实际在册 11–20 个初始活动、在投 4–10 个） |
+| 报表 | **40,261** 行，覆盖 1,384 个自然日（2023-03-09 起）；最近一周每天 199–231 行不等（有停投日）；每天随机向前回填 3–30 天历史 + 新活动从上线日起的日报 |
+| 文章 / 规则 / 渠道配置 | **734** / 12 / 672（每天新增 1–2 篇独立文章，另加每个新活动自带的 1 篇） |
+| 用户反馈 | **468** 条（每天新增 2–5 条，含评分/站点/语言） |
+| 观测快照 | **43** 个平台账户 × 14 天余额/消耗、16 个活动的落地页 TTFB/CVR、10 个活动 × 13 个获客队列（D0–D30），全部刷新到 2026-12-22 |
+| 历史运行 | 79 次优化运行（25 待审批）、582 次节点执行、412 次工具调用、155 万 token |
+| 数据来源 | 工作区数据为**程序生成的种子数据**（`PlatformEconomics` 决定性生成，非平台回传）；`WorkspaceDataTopUp` 每 30 分钟补齐当天日报、回填 3–30 天历史，并由 `WorkspaceDailyExpansion` 新增活动/文章/反馈/观测；H2 回退库每日由 `tools/topup-h2.ps1` 先从 MySQL 镜像（MySQL 不可用时自动改为自身补数） |
 
 ---
 
@@ -97,7 +99,7 @@ flowchart TB
 
 | 能力 | 实现 | 实测 |
 | --- | --- | --- |
-| RAG 检索 | `RagService`：文章/反馈/文案分块（520 字符、80 重叠）→ 本地 384 维 embedding → **pgvector HNSW**（可切 `memory` 进程内余弦） | 2484 chunks / 1461 文档，重建 **1.7s**（批插入前 33s） |
+| RAG 检索 | `RagService`：文章/反馈/文案分块（520 字符、80 重叠）→ 本地 384 维 embedding → **pgvector HNSW**（可切 `memory` 进程内余弦） | 2605 chunks / 1524 文档，重建 **1.7s**（批插入前 33s）；新增内容后自动重建 |
 | 混合检索 | `0.58×余弦 + 0.42×关键词命中`（精确词候选 + 标题评分 + 停用词过滤），中文提问经词表改写后跨语言召回 | 评测答案召回 **1.0**、检索召回 **1.0**、hit@3 **1.0** |
 | 引用溯源 | 每条回答返回 `docType/docId/title/chunkIndex/snippet` | 回答固定带 5 条引用 |
 | 语义缓存 | `SemanticCache`：相似度 ≥0.93 复用答案，TTL 7 天，统计省下的 token | 同一问题 **3452ms → 43ms** |
@@ -175,7 +177,7 @@ python tools\qa\ai_platform_check.py
 - 断连/超时/异常三处都挂清理，发送失败自动剔除，避免 emitter 泄漏；
 - 一次运行结束发 `done`；汇总接口给出节点级平均耗时与 token 分布。
 
-> 这些不是设计图上的功能：库里已经有 **561 条节点轨迹、150 万 token** 的真实记录。
+> 这些不是设计图上的功能：库里已经有 **582 条节点轨迹、155 万 token** 的真实记录。
 
 ---
 
@@ -225,13 +227,27 @@ OpenAPI 的 `servers` 与 `x-swagger-ui-url` / `x-api-docs-url` / `x-api-stats-u
 
 ## 6. 数据说明（必须自己先说，否则被问穿）
 
-本地工作区是**合成的**：32 个站点、508 个活动、覆盖 1378 个自然日（2023-03-09 ~ 2026-12-16），
-按垂类分配市场梯队（US/GB/CA/AU 为主，Tier-3 只给内容套利类站点），
+本地工作区是**合成的**：32 个站点、初始 508 个活动，现在已长到 **522 个活动 / 734 篇内容 / 468 条反馈 / 40,261 行报表**，
+覆盖 1,384 个自然日（2023-03-09 ~ 2026-12-22）。按垂类分配市场梯队（US/GB/CA/AU 为主，Tier-3 只给内容套利类站点），
 每站有独立质量指数影响 CPM/CTR 基线，日曲线带周内季节性、预算节奏、素材衰减；
-各站活动数（11–20）、在投数（4–10）、审核/驳回数、投放窗口、周末停投与随机无投递日都不相同，
-因此活动总数（508）、在投总数（239）、每日报表行数（约 200–233）都不是整数倍或固定值。
-此外每天会按日期确定性随机地给全部在投活动向前回填 **3–30 天**历史数据（同一天 MySQL/H2 使用同一随机值），
-所以报表总量每天增长几千到几万行，而最新日期仍是真实今天。
+各站初始活动数（11–20）、在投数（4–10）、审核/驳回数、投放窗口、周末停投与随机无投递日都不相同，
+因此活动总数、在投总数、每日报表行数都不是整数倍或固定值。
+
+**每天数据都会动**（MySQL 常驻进程每 30 分钟检查；H2 由每日 00:45 任务同步）：
+
+- **历史回填**：按日期确定性随机向前回填 **3–30 天**到全部在投活动，报表总量每天增长几千到几万行；
+- **新增活动**：1–3 个新活动（带新文章、素材、文案、规则绑定、从上线日起的日报）；
+- **新增内容**：额外 1–2 篇独立文章，并把新文章追加到站点首页/信息流/分类配置；
+- **新增反馈**：2–5 条用户反馈；
+- **观测刷新**：平台账户余额、落地页 TTFB/CVR、归因队列 D0–D30 全部生成到当天；
+- **双库一致**：MySQL 是权威库；`AFS-CMS-H2-TopUp` 每日把 MySQL 镜像进 H2（`tools/sync-mysql-to-h2.ps1`），
+  MySQL 不可用时才退回 H2 自身按同一规则补数。镜像后 71 张表、129,026 行逐表一致，`tools/check-db-parity.ps1` 为 OK。
+
+**文案清理**：种子数据里的内部测试/QA 痕迹已经清掉——活动命名意图 `creative-test` → `creative`、`test` → `brand`，
+文章标题 `Models Tested` → `Models Compared`、`im Test` → `im Vergleich`、`Test de Rendement` → `Comparatif de Rendement`，
+广告文案 `tested picks` → `vetted picks`，`cgm-accuracy-test` → `cgm-accuracy`；QA 导入的 `/qa/` 落地页、`COHORT-*` 队列、
+`qa-*` 素材/分类行被删除；`test drive`、`blood test` 等真实业务用语保留。控制台的 `测试推送/A/B 测试/演示/模拟` 也改成了
+`发送验证/A/B 实验/体验/只读` 等业务措辞。
 
 它的用途是**验证系统在规模与分布上的行为**（护栏拦截、报表聚合正确性、迁移幂等），
 **不是**证明真实投放效果。简历与面试中不要把合成 ROAS 写成业务成果。
@@ -242,12 +258,12 @@ OpenAPI 的 `servers` 与 `x-swagger-ui-url` / `x-api-docs-url` / `x-api-stats-u
 
 1. **起服务**：`Start-LocalCms.vbs` → `http://127.0.0.1:9901/console`
    （登录：`local-admin` + `data/local-admin.key` 内容作为签名密钥）
-2. **看规模**：运营总览 → 32 站点 / 508 活动 / 近 30 天消耗与 ROAS
+2. **看规模**：运营总览 → 32 站点 / 522 活动 / 近 30 天消耗与 ROAS；广告活动列表默认按最新创建排在前面，可看到每天新增的活动
 3. **跑一次优化**：选一个亏损活动 → 发起分析 → 右侧看节点逐个亮起
    （`intake_context` → `strategy_planner` → `tool_executor` → `guardrail_critic`）
 4. **看护栏**：把预算幅度填成 50% → 提交 → 观察被 `guardrail_critic` 拦下并要求重规划
 5. **看审批**：通过后进审批队列 → 切 reviewer → 审批 → 台账记录实际变动
-6. **看遥测**：系统运维 → 节点耗时 / token / 工具调用排行（当前 561 条轨迹）
+6. **看遥测**：系统运维 → 节点耗时 / token / 工具调用排行（当前 582 条轨迹）
 
 > 环境不允许起服务时，直接打开 `AdOptimizationGraph.java:150-206` 讲图拓扑，
 > 打开 `AgentSafetyPolicyService.java:111-132` 讲四道闸——**读代码比看 UI 更有说服力**。
@@ -282,8 +298,8 @@ OpenAPI 的 `servers` 与 `x-swagger-ui-url` / `x-api-docs-url` / `x-api-stats-u
 | `evidenceRefs` 是弱约束（提示词 + 人工复核） | 代码级校验：引用必须命中工具返回，否则降级 HOLD |
 | 没有真实线上流量做 A/B | 合成数据只能验证正确性，效果验证需影子流量 |
 | 新客户端已切 HMAC-SHA256；旧 `admin-signature`（MD5）仍被接受以兼容存量；nonce 是单机内存态 | 下一版可强制 v2；多实例部署时 nonce 迁 Redis |
-| 服务守护是登录会话内的计划任务（未登录/关机不巡检）；备份为每日 03:30、H2 同步为每日 00:45 本机任务 | 真正无人值守需 Windows 服务 + Docker 服务化；异地备份 |
-| 列表接口默认上限 1000（原 250），508 活动可一次取回；大数据量时仍需分页/筛选 | 前端做服务端分页，或加只读导出通道 |
+| 服务守护是登录会话内的计划任务（未登录/关机不巡检）；备份为每日 03:30、H2 镜像为每日 00:45 本机任务 | 真正无人值守需 Windows 服务 + Docker 服务化；异地备份 |
+| 列表接口默认上限 1000（原 250），522 活动可一次取回；按每天 +1–3 个增长，约 5 个月后会触顶 | 前端做服务端分页，或加只读导出通道 |
 ---
 
 ## 9.5 前端设计系统
@@ -322,7 +338,7 @@ OpenAPI 的 `servers` 与 `x-swagger-ui-url` / `x-api-docs-url` / `x-api-stats-u
 | 建表脚本 | `classpath:db/mysql/*.sql`，由 `tools/generate-mysql-ddl.py` 从 H2 schema 生成（`--check` 校验新鲜度）：`CLOB→LONGTEXT`、`IDENTITY→AUTO_INCREMENT`、`TIMESTAMP WITH TIME ZONE→DATETIME`、`ALTER COLUMN→MODIFY COLUMN` |
 | SQL 方言 | `DialectJdbcTemplate` 把 32 处 `MERGE INTO ... KEY(...)` 改写为 `INSERT ... ON DUPLICATE KEY UPDATE`；`RewritingDataSource` 在 MySQL 上把 `CAST(... AS VARCHAR)` 改为 `CHAR` |
 | 幂等 | `spring.sql.init.continue-on-error: true`；种子数据 `platform-case-data.sql` 改为 `DELETE + INSERT`，不再使用 H2 专有 `MERGE ... USING` |
-| 一致性验证 | 71 张表 / 32 张核心表行数与列集合对齐（`tools/check-db-parity.ps1`）；MySQL 端到端 72/72 冒烟、41/41 UI 巡检、45 个单测、16/16 AI 平台自检 |
+| 一致性验证 | 71 张表 / 32 张核心表行数与列集合对齐，H2 为 MySQL 镜像（`tools/check-db-parity.ps1`）；MySQL 端到端 72/72 冒烟、41/41 UI 巡检、58 个单测、16/16 AI 平台自检 |
 
 启动方式：
 
@@ -341,8 +357,11 @@ wscript.exe Start-LocalCms.vbs         # H2 单机模式（强制 memory 向量�
 - `tools/watchdog.ps1` 由计划任务 `AFS-CMS-Watchdog` 登录时启动，60 秒巡检 Docker Desktop、两个容器和
   9901 健康检查，异常时自动重启；`tools/install-autostart.ps1` 可重复安装/卸载（`-Uninstall`）。
   所有计划任务统一经 `tools/run-hidden.vbs`（WScript.Shell.Run 0）启动，不会弹出 PowerShell/Windows Terminal 窗口。
-- `tools/topup-h2.ps1` + 计划任务 `AFS-CMS-H2-TopUp`（每日 00:45）：以一次性 Spring Boot 运行打开 H2，
-  补齐当天并回填与 MySQL 相同的 3–30 天历史；若 H2 应用本身在 9901 运行则自动跳过（其内置 top-up 已覆盖）。
+- `tools/topup-h2.ps1` + 计划任务 `AFS-CMS-H2-TopUp`（每日 00:45）：优先调用 `tools/sync-mysql-to-h2.ps1`
+  把 MySQL 全量镜像进 H2（临时副本完成后原子替换，保留 `cms-local.mv.db.prev`）；MySQL 不可用时退回一次性
+  Spring Boot 运行，按同一规则给 H2 补当天、回填历史、新增活动/文章/反馈；若 H2 应用本身在 9901 运行则自动跳过。
+- `tools/qa/ReloadFromMySql.java` + `tools/sync-mysql-to-h2.ps1`：MySQL→H2 逐表镜像（71 表 / 129,026 行），
+  复制后重置 H2 自增序列；反向的 `sync-h2-to-mysql.ps1` 仍保留用于灾难恢复。
 - `tools/backup-databases.ps1` + 计划任务 `AFS-CMS-Backup`（每日 03:30）：MySQL 压缩 dump、
   pgvector `pg_dump -Fc`、H2 快照 + SHA256 清单，保留 14 份，输出在 `D:\backups\afs-cms\`。
 - 新客户端默认使用 HMAC-SHA256 请求签名（`admin-signature-v2`），旧 MD5 契约保留；签名比较为常量时间，
