@@ -26,6 +26,7 @@ class LocalApiConsoleController {
     }
 
     @GetMapping
+    @RootAuth
     Object records() {
         return ResponseUtils.result(Map.of(
                 "settings", db.queryForList("""

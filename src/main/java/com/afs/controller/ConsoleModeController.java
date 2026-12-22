@@ -16,11 +16,20 @@ public class ConsoleModeController {
     }
 
     @NoAuth
-    @GetMapping("/cms/console/bootstrap")
+    @GetMapping("/cms/console/mode")
     public Map<String, Object> bootstrap() {
+        return modePayload();
+    }
+
+    @GetMapping("/cms/console/bootstrap")
+    public Map<String, Object> authenticatedBootstrap() {
+        return modePayload();
+    }
+
+    private Map<String, Object> modePayload() {
         boolean local = environment.acceptsProfiles(Profiles.of("local-cms"));
-        return Map.of("mode", "cms", "localCms", local, "hasArchiveData", local, "hasLogReport", local,
-                "unifiedApi", true);
+        return Map.of("mode", "cms", "localCms", local, "requireStaffLogin", false,
+                "hasArchiveData", local, "hasLogReport", local, "unifiedApi", true);
     }
 }
 

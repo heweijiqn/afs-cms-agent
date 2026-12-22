@@ -59,10 +59,12 @@ class AgentCopilotController {
     }
 
     @GetMapping("/sessions")
-    List<SessionView> listSessions() {
+    List<SessionView> listSessions(Principal principal) {
+        String actor = actor(principal);
         return jdbc.query("""
                 SELECT id, title, campaign_id, run_id, actor, created_at, updated_at
                 FROM agent_chat_session
+                WHERE actor = ?
                 ORDER BY updated_at DESC, created_at DESC
                 LIMIT 30
                 """, (row, index) -> new SessionView(
@@ -72,7 +74,7 @@ class AgentCopilotController {
                 row.getString("run_id"),
                 row.getString("actor"),
                 row.getObject("created_at", OffsetDateTime.class),
-                row.getObject("updated_at", OffsetDateTime.class)));
+                row.getObject("updated_at", OffsetDateTime.class)), actor);
     }
 
     @PostMapping(path = "/sessions", consumes = "application/json")
@@ -89,19 +91,19 @@ class AgentCopilotController {
                 INSERT INTO agent_chat_session (id, title, campaign_id, run_id, actor)
                 VALUES (?, ?, ?, ?, ?)
                 """, id, title, blankToNull(campaignId), blankToNull(runId), actor(principal));
-        return getSession(id);
+        return getSession(id, principal);
     }
 
     @GetMapping("/sessions/{id}")
-    SessionDetail getSession(@PathVariable String id) {
-        SessionView session = findSession(id);
+    SessionDetail getSession(@PathVariable String id, Principal principal) {
+        SessionView session = findSession(id, actor(principal));
         List<MessageView> messages = loadMessages(id);
         return new SessionDetail(session, messages);
     }
 
     @DeleteMapping("/sessions/{id}")
-    Map<String, Object> deleteSession(@PathVariable String id) {
-        findSession(id);
+    Map<String, Object> deleteSession(@PathVariable String id, Principal principal) {
+        findSession(id, actor(principal));
         jdbc.update("DELETE FROM agent_chat_message WHERE session_id = ?", id);
         jdbc.update("DELETE FROM agent_chat_session WHERE id = ?", id);
         return Map.of("deleted", true, "id", id);
@@ -112,7 +114,7 @@ class AgentCopilotController {
     Map<String, Object> sendMessage(@PathVariable String id,
                                     @Valid @RequestBody ChatPrompt prompt,
                                     Principal principal) {
-        SessionView session = findSession(id);
+        SessionView session = findSession(id, actor(principal));
         String text = prompt.content().strip();
         List<AdOpsCopilotGraph.HistoryEntry> history = recentHistory(id);
         saveMessage(id, "user", text, null);
@@ -145,7 +147,7 @@ class AgentCopilotController {
     public SseEmitter streamMessage(@PathVariable String id,
                                     @Valid @RequestBody ChatPrompt prompt,
                                     Principal principal) {
-        SessionView session = findSession(id);
+        SessionView session = findSession(id, actor(principal));
         String text = prompt.content().strip();
         List<AdOpsCopilotGraph.HistoryEntry> history = recentHistory(id);
         saveMessage(id, "user", text, null);
@@ -189,10 +191,10 @@ class AgentCopilotController {
         }
     }
 
-    private SessionView findSession(String id) {
+    private SessionView findSession(String id, String actor) {
         return jdbc.query("""
                 SELECT id, title, campaign_id, run_id, actor, created_at, updated_at
-                FROM agent_chat_session WHERE id = ?
+                FROM agent_chat_session WHERE id = ? AND actor = ?
                 """, (row, index) -> new SessionView(
                 row.getString("id"),
                 row.getString("title"),
@@ -200,7 +202,7 @@ class AgentCopilotController {
                 row.getString("run_id"),
                 row.getString("actor"),
                 row.getObject("created_at", OffsetDateTime.class),
-                row.getObject("updated_at", OffsetDateTime.class)), id)
+                row.getObject("updated_at", OffsetDateTime.class)), id, actor)
                 .stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到对话会话"));
     }

@@ -11,6 +11,7 @@ import com.afs.service.AdResourceService;
 import com.afs.utils.AppUtils;
 import com.afs.utils.Consts;
 import com.afs.utils.JsonUtils;
+import com.afs.utils.LogSanitizer;
 import com.afs.utils.ResponseUtils;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.*;
 
 import javax.validation.Valid;
 import javax.validation.constraints.NotBlank;
+import javax.validation.constraints.Pattern;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
@@ -50,17 +52,23 @@ public class AdsenseDataController {
     @Data
     public static class FilterBody {
         public String pubId;
-        public List<String> campaignId;
+        public List<@Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$") String> campaignId;
+        @Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$")
         public String campaign;
+        @Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$")
         public String channelId;
-        public List<String> articleId;
+        public List<@Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$") String> articleId;
+        @Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$")
         public String partner;
+        @Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$")
         public String adPlatform;
-        public List<String> am;
-        public List<String> country;
+        public List<@Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$") String> am;
+        public List<@Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$") String> country;
         @NotBlank
+        @Pattern(regexp = "\\d{4}-\\d{2}-\\d{2}")
         public String dateStart;
         @NotBlank
+        @Pattern(regexp = "\\d{4}-\\d{2}-\\d{2}")
         public String dateEnd;
     }
 
@@ -85,14 +93,18 @@ public class AdsenseDataController {
         if (user.getRoot() == User.CommonUser) {
             partner = user.getPartner();
         }
-        log.info("userName={}, partner={}", user.getName(), partner);
+        log.info("userName={}, partner={}", LogSanitizer.sanitize(user.getName(), 64),
+                LogSanitizer.sanitize(partner, 64));
         List<String> channelIdList = getChannelId(searchBody.getPubId(), searchBody.getChannelId(), partner, searchBody.getArticleId(),
                 searchBody.getCampaignId(), searchBody.getCampaign(), searchBody.getAdPlatform(), searchBody.getAm());
 
-        log.info("getAdFilterDataList channelIdList={}, searchBody={}", channelIdList, searchBody);
+        log.info("getAdFilterDataList channelCount={}, dateStart={}, dateEnd={}, campaign={}, adPlatform={}",
+                channelIdList.size(), searchBody.getDateStart(), searchBody.getDateEnd(),
+                LogSanitizer.sanitize(searchBody.getCampaign(), 128),
+                LogSanitizer.sanitize(searchBody.getAdPlatform(), 128));
         List<Map<String, Object>> adDataList = adsenseDataMapper.getListByFilterAndDimenByDate(
                 channelIdList, CollectionUtils.isEmpty(searchBody.getCountry()) ? null : searchBody.getCountry(), searchBody.getDateStart(), searchBody.getDateEnd());
-        log.debug("getAdFilterDataList adDataList={}", adDataList);
+        log.debug("getAdFilterDataList rowCount={}", adDataList.size());
         List<FilterAdDataVO> mapList = adDataList.stream().map(e -> toFilterAdDataVO(e)).collect(Collectors.toList());
         return ResponseUtils.result(mapList);
     }
@@ -100,7 +112,9 @@ public class AdsenseDataController {
     private List<String> getChannelId(String pubId, String channelId, String partner, List<String> articleIdList, List<String> campaignIdList,
                                       String campaign, String adPlatform, List<String> amList) {
         List<AdResource> adResourceList = adResourceMapper.getListByQueryForGetChannelId(articleIdList, partner, campaignIdList, campaign, adPlatform, amList);
-        log.debug("getChannelId adResourceList list={}, articleId={}, partner={}, campaignId={}", adResourceList, articleIdList, partner, campaignIdList);
+        log.debug("getChannelId resourceCount={}, articleIdCount={}, partner={}, campaignIdCount={}",
+                adResourceList.size(), articleIdList == null ? 0 : articleIdList.size(),
+                LogSanitizer.sanitize(partner, 64), campaignIdList == null ? 0 : campaignIdList.size());
         List<String> channelIdList = adResourceList.stream()
                 .map(e -> adResourceService.getCusChannelId(e.getAdResourceId(), e.getChannelId(), e.getLandPageUrl()))
                 .filter(a -> StringUtils.isBlank(pubId) || a.contains(pubId)).collect(Collectors.toList());
@@ -152,7 +166,7 @@ public class AdsenseDataController {
     }
 
     private FilterAdDataVO toFilterAdDataVO(Map<String, Object> map) {
-        log.debug("toFilterAdDataVO map={}", map);
+        log.debug("toFilterAdDataVO columnCount={}", map == null ? 0 : map.size());
         FilterAdDataVO adDataVO = new FilterAdDataVO();
         adDataVO.setDate((String) map.get("date"));
         adDataVO.setGross_revenue(Double.parseDouble(String.format("%.2f", number(map, "gross_revenue"))));
@@ -225,17 +239,23 @@ public class AdsenseDataController {
     @Data
     public static class DimensionBody {
         public String pubId;
-        public List<String> campaignId;
+        public List<@Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$") String> campaignId;
+        @Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$")
         public String campaign;
-        public List<String> country;
-        public List<String> articleId;
+        public List<@Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$") String> country;
+        public List<@Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$") String> articleId;
+        @Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$")
         public String partner;
+        @Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$")
         public String channelId;
+        @Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$")
         public String adPlatform;
-        public List<String> am;
+        public List<@Pattern(regexp = "^[^\\p{Cntrl}]{0,128}$") String> am;
         @NotBlank
+        @Pattern(regexp = "\\d{4}-\\d{2}-\\d{2}")
         public String dateStart;
         @NotBlank
+        @Pattern(regexp = "\\d{4}-\\d{2}-\\d{2}")
         public String dateEnd;
         public List<String> dimensionList;
     }
@@ -263,7 +283,10 @@ public class AdsenseDataController {
         }
 
         List<String> channelIdList = getChannelId(searchBody.getPubId(), searchBody.getChannelId(), partner, searchBody.getArticleId(), searchBody.getCampaignId(), searchBody.getCampaign(), searchBody.getAdPlatform(), searchBody.getAm());
-        log.debug("getAdDimensionDataList channelIdList={}, partner={}, articleId={}, campaignId={}", channelIdList, partner, searchBody.getArticleId(), searchBody.getCampaignId());
+        log.debug("getAdDimensionDataList channelCount={}, partner={}, articleIdCount={}, campaignIdCount={}",
+                channelIdList.size(), LogSanitizer.sanitize(partner, 64),
+                searchBody.getArticleId() == null ? 0 : searchBody.getArticleId().size(),
+                searchBody.getCampaignId() == null ? 0 : searchBody.getCampaignId().size());
 
         List<Map<String, Object>> adDataList = new ArrayList<>();
         if ((CollectionUtils.isEmpty(searchBody.dimensionList) || Arrays.asList("date", "country", "campaignId").equals(searchBody.dimensionList))
@@ -363,12 +386,13 @@ public class AdsenseDataController {
         if (map.get("custom_channel_id") != null) {
             String channelId = getChannelIdFromCus((String) map.get("custom_channel_id"));
             adResource = adResourceMapper.getOneByChannelIdAndState(channelId, AdResource.PASS);
-            log.debug("toDimensionAdDataVO channelId={}", map.get("custom_channel_id"));
+            log.debug("toDimensionAdDataVO channelId={}",
+                    LogSanitizer.sanitizeObject(map.get("custom_channel_id")));
             if (adResource != null) {
                 adDataVO.setCampaignId(adResource.getAdResourceId());
                 adDataVO.setCampaign(adResource.getCampaign());
             } else {
-                log.warn("toDimensionAdDataVO map={}", map);
+                log.warn("toDimensionAdDataVO columnCount={}", map == null ? 0 : map.size());
             }
         }
         adDataVO.setGross_revenue(String.format("%.2f", number(map, "gross_revenue")));
@@ -382,18 +406,20 @@ public class AdsenseDataController {
         adDataVO.setECPM(String.format("%.2f",  number(map, "eCPM")));
         adDataVO.setCost_per_click(String.format("%.2f", number(map, "cost_per_click")));
 
-        log.debug("toDimensionAdDataVO adResource={}", adResource);
+        log.debug("toDimensionAdDataVO adResourceId={}",
+                LogSanitizer.sanitize(adResource == null ? null : adResource.getAdResourceId(), 64));
         addAdInfoData(adDataVO, map);
         return adDataVO;
     }
 
     private String getChannelIdFromCus(String customChannelId) {
         if (StringUtils.isBlank(customChannelId)) {
-            log.error("error to getChannelIdFromCus, customChannelId is empty:{}", customChannelId);
+            log.error("error to getChannelIdFromCus, customChannelId is empty");
             return "";
         }
         if (!customChannelId.contains(":")) {
-            log.error("error to getChannelIdFromCus, customChannelId is invalid:{}", customChannelId);
+            log.error("error to getChannelIdFromCus, customChannelId is invalid:{}",
+                    LogSanitizer.sanitize(customChannelId, 128));
             return "";
         }
         String[] arr = customChannelId.split(":");
@@ -401,7 +427,7 @@ public class AdsenseDataController {
     }
 
     private void addAdInfoData(DimensionAdDataVO adDataVO, Map<String, Object> map) {
-        log.debug("addTiktokData adDataVO={}, map={}", adDataVO, map);
+        log.debug("addTiktokData rowCount={}", map == null ? 0 : map.size());
         Double tt_clicks = number(map, "tt_clicks") + number(map, "tb_clicks")
                 + number(map, "gg_clicks") + number(map, "fb_clicks");
         Double tt_conversion = number(map, "tt_conversion") + number(map, "tb_conversion")

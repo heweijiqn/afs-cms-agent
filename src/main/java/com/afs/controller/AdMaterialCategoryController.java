@@ -1,6 +1,6 @@
 package com.afs.controller;
 
-import com.afs.controller.filter.NoAuth;
+import com.afs.controller.filter.RootAuth;
 import com.afs.dao.AdMaterialCategoryChildMapper;
 import com.afs.dao.AdMaterialCategoryMapper;
 import com.afs.dao.CategoryChildMapper;
@@ -53,7 +53,7 @@ public class AdMaterialCategoryController {
         String label;
     }
 
-    @NoAuth
+    @RootAuth
     @PostMapping("/add")
     public ResponseUtils.Result add(@RequestBody @Valid AddBody body) {
         AdMaterialCategoryInfo info = toCategoryInfo(body);
@@ -84,7 +84,6 @@ public class AdMaterialCategoryController {
         return info;
     }
 
-    @NoAuth
     @GetMapping("/list")
     public ResponseUtils.Result getList() {
 

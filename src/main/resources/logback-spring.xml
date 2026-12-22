@@ -2,7 +2,7 @@
 <configuration debug="true" scan="true">
     <springProperty scope="context" name="log.dir" source="spring.log.dir" defaultValue="./log" />
     <springProperty scope="context" name="log.level" source="spring.log.level" defaultValue="DEBUG" />
-    <property scope="context" name="LOG_PATTERN" value="%X{debugId}[%-4p %d][%X{pkgId}][%X{traceID}][%t %c{10}] %marker%m %n%xEx" />
+    <property scope="context" name="LOG_PATTERN" value="%X{debugId}[%-4p %d][%X{pkgId}][%X{traceID}][%t %c{10}] %marker%replace(%m){'[\r\n]','_'} %n%xEx" />
     <turboFilter class="ch.qos.logback.classic.turbo.MDCFilter">
         <MDCKey>debug</MDCKey>
         <Value>1</Value>

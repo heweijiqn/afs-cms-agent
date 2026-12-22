@@ -2,6 +2,7 @@ package com.afs.controller.filter;
 
 import com.afs.dao.UserMapper;
 import com.afs.dao.model.User;
+import com.afs.service.SessionTokenService;
 import com.afs.utils.Coder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -37,6 +38,48 @@ class ConsoleAuthorizationTest {
         var response = new MockHttpServletResponse();
         assertThat(interceptor.preHandle(request, response, handler())).isFalse();
         assertThat(response.getStatus()).isEqualTo(401);
+    }
+
+    @Test
+    void noAuthNeverBypassesCmsRoutesOutsideLocalWorkspace() throws Exception {
+        var request = new MockHttpServletRequest("POST", "/cms/noauth/probe");
+        var response = new MockHttpServletResponse();
+        var noAuthHandler = new HandlerMethod(this, getClass().getMethod("noAuthHandler"));
+        assertThat(interceptor.preHandle(request, response, noAuthHandler)).isFalse();
+        assertThat(response.getStatus()).isEqualTo(401);
+    }
+
+    @Test
+    void externalProfileRequiresSessionTokenAndBodyHmac() throws Exception {
+        var tokens = new SessionTokenService();
+        ReflectionTestUtils.setField(interceptor, "sessionTokens", tokens);
+        ReflectionTestUtils.setField(interceptor, "localWorkspace", false);
+
+        var user = new User();
+        user.setName("sample");
+        user.setPassword("$2a$12$stored-password-hash-is-not-a-signing-key");
+        user.setRoot(User.RootUser);
+        user.setStatus(User.StatusValid);
+        when(users.get("sample")).thenReturn(user);
+        String token = tokens.issue("sample");
+        byte[] body = "{\"value\":1}".getBytes(StandardCharsets.UTF_8);
+
+        var valid = sessionRequest(token, body, true);
+        var approved = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(valid, approved, handler())).isTrue();
+        interceptor.afterCompletion(valid, approved, handler(), null);
+
+        var missingBodySignature = sessionRequest(token, body, false);
+        var rejectedBody = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(missingBodySignature, rejectedBody, handler())).isFalse();
+        assertThat(rejectedBody.getStatus()).isEqualTo(401);
+
+        var legacyPasswordRequest = new MockHttpServletRequest("POST", path);
+        legacyPasswordRequest.addHeader("admin-name", "sample");
+        legacyPasswordRequest.addHeader("admin-signature-v2", "00");
+        var rejectedLegacy = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(legacyPasswordRequest, rejectedLegacy, handler())).isFalse();
+        assertThat(rejectedLegacy.getStatus()).isEqualTo(401);
     }
 
     @Test
@@ -142,6 +185,40 @@ class ConsoleAuthorizationTest {
     private HandlerMethod handler() throws NoSuchMethodException {
         return new HandlerMethod(this, getClass().getMethod("protectedHandler"));
     }
+
+    private CmsJsonBodyFilter.CachedBodyRequest sessionRequest(String token, byte[] body, boolean withBodyHmac)
+            throws Exception {
+        var base = new MockHttpServletRequest("POST", path);
+        base.setContentType("application/json");
+        base.setContent(body);
+        var headers = new TreeMap<String, String>();
+        headers.put("admin-console", "1");
+        headers.put("admin-name", "sample");
+        headers.put("admin-nonce", UUID.randomUUID().toString());
+        headers.put("admin-timestamp", Long.toString(System.currentTimeMillis()));
+        headers.put("admin-session", token);
+        if (withBodyHmac) {
+            headers.put("admin-body-signature-v2", hmacHex(token, body));
+        }
+        headers.forEach(base::addHeader);
+        StringBuilder plain = new StringBuilder(path).append("&POST&");
+        new TreeMap<>(headers).forEach((name, value) -> plain.append(name).append('=').append(value).append('&'));
+        plain.append(token).append('&');
+        base.addHeader("admin-signature-v2", hmacHex(token, plain.toString().getBytes(StandardCharsets.UTF_8)));
+        return new CmsJsonBodyFilter.CachedBodyRequest(base, body);
+    }
+
+    private static String hmacHex(String key, byte[] value) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        byte[] digest = mac.doFinal(value);
+        StringBuilder hex = new StringBuilder();
+        for (byte item : digest) hex.append(String.format("%02x", item));
+        return hex.toString();
+    }
+
+    @NoAuth
+    public void noAuthHandler() {}
 
     public void protectedHandler() {}
 }

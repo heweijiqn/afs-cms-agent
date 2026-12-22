@@ -1,6 +1,6 @@
 package com.afs.controller;
 
-import com.afs.controller.filter.NoAuth;
+import com.afs.controller.filter.RootAuth;
 import com.afs.dao.*;
 import com.afs.dao.model.*;
 import com.afs.service.FeishuReportService;
@@ -21,6 +21,7 @@ import javax.validation.Valid;
 import javax.validation.constraints.NotBlank;
 import javax.validation.constraints.NotEmpty;
 import javax.validation.constraints.NotNull;
+import javax.validation.constraints.Pattern;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
@@ -239,9 +240,14 @@ public class AdResourceController {
         return adResourceVO;
     }
 
-    @NoAuth
     @GetMapping("/platform/adg/list")
     public ResponseUtils.Result getAdgList(@RequestHeader(Consts.HeaderUserName) String userName, @RequestParam String adResourceId) {
+        User current = userMapper.get(userName);
+        AdResource resource = adResourceMapper.getByAdResourceId(adResourceId);
+        if (current == null || resource == null
+                || (current.getRoot() != User.RootUser && !Objects.equals(current.getPartner(), resource.getPartner()))) {
+            return ResponseUtils.error(404, "资源不存在或无权查看");
+        }
         List<TiktokAdGroupInfo> infoList = tiktokAdGroupInfoMapper.getByAdResourceId(adResourceId);
         List<AdGroupInfoVO> voList = infoList.stream().map(e -> toAdGroupInfoVO(e)).collect(Collectors.toList());
         return ResponseUtils.result(voList);
@@ -329,7 +335,7 @@ public class AdResourceController {
 
         if (user.getAutoCampaign() || user.getRoot() == User.RootUser) {
             String site = articleInfoMapper.getSiteByArticleId(adResource.getArticleId());
-            log.info("getChannelId site={}", site);
+            log.info("getChannelId site={}", LogSanitizer.sanitize(site, 64));
             String channelId = getAutoAuditChannelId(site);
             if (StringUtils.isBlank(channelId)) {
                 return ResponseUtils.error(-2, "暂无可使用的channelId，无法自动过审，请将不使用的Campaign归档或联系管理员");
@@ -351,17 +357,17 @@ public class AdResourceController {
 
     private String getAutoAuditChannelId(String site) {
         AdsenseAccount adsenseAccount = adsenseAccountMapper.getBySite(site);
-        log.info("getChannelId adsenseChannel1={}", adsenseAccount);
+        log.info("getChannelId adsenseChannel1={}", LogSanitizer.sanitizeObject(adsenseAccount));
         if (adsenseAccount == null) {
             return "";
         }
         AdsenseChannel adsenseChannel = adsenseChannelMapper.getOneChannelIdByStateAndPubId(AdsenseChannel.INIT, adsenseAccount.getPubId());
-        log.info("getChannelId adsenseChannel2={}", adsenseChannel);
+        log.info("getChannelId adsenseChannel2={}", LogSanitizer.sanitizeObject(adsenseChannel));
         if (adsenseChannel == null) {
             adsenseChannel = adsenseChannelMapper.getOneChannelIdByStateAndPubIdAndTime(AdsenseChannel.ARCHIVE, adsenseAccount.getPubId(),
                     DateUtils.formatDate(DateUtils.getTimestampTodayStart()));
         }
-        log.info("getChannelId adsenseChannel3={}", adsenseChannel);
+        log.info("getChannelId adsenseChannel3={}", LogSanitizer.sanitizeObject(adsenseChannel));
         if (adsenseChannel == null) {
             return "";
         }
@@ -369,7 +375,7 @@ public class AdResourceController {
         if (n <= 0) {
             return "";
         }
-        log.info("getChannelId n={}, adsenseChannel4={}", n, adsenseChannel);
+        log.info("getChannelId n={}, adsenseChannel4={}", n, LogSanitizer.sanitizeObject(adsenseChannel));
         return adsenseChannel.getChannelId();
     }
 
@@ -441,10 +447,11 @@ public class AdResourceController {
         private Date utime;
     }
 
-    @NoAuth
     @PostMapping("/tiktok/add")
     public ResponseUtils.Result addTiktok(@RequestBody @Valid TiktokAddBody body, @RequestHeader(Consts.HeaderUserName) String userName) {
-        log.info("addTiktok body={}", body);
+        log.info("addTiktok campaignLength={}, accountCount={}",
+                body.getCampaign() == null ? 0 : body.getCampaign().length(),
+                body.getAdAccountList() == null ? 0 : body.getAdAccountList().size());
         if (!body.getCampaignBudgetModel().equals("BUDGET_MODE_INFINITE") && body.getCampaignBudget() == null) {
             return ResponseUtils.error(-1, "请设置Campaign预算");
         }
@@ -528,7 +535,7 @@ public class AdResourceController {
 
         if (user.getAutoCampaign() || user.getRoot() == User.RootUser) {
             String site = articleInfoMapper.getSiteByArticleId(adResource.getArticleId());
-            log.info("getChannelId site={}", site);
+            log.info("getChannelId site={}", LogSanitizer.sanitize(site, 64));
             String channelId = getAutoAuditChannelId(site);
 //            channelId = (1000000000L + new Random().nextInt(10))  + "";
             if (StringUtils.isBlank(channelId)) {
@@ -553,9 +560,12 @@ public class AdResourceController {
     @Data
     public static class AuditBody {
         @NotBlank
+        @Pattern(regexp = "^[A-Za-z0-9_-]{1,64}$")
         public String adResourceId;
         @NotBlank
+        @Pattern(regexp = "PASS|REJECT")
         public String state;
+        @Pattern(regexp = "^[A-Za-z0-9_.:-]{1,128}$")
         public String channelId;
         public String landPageUrl;
         public String msg = "";
@@ -623,7 +633,7 @@ public class AdResourceController {
 
     private boolean hasOtherAdResourceUseChannelIdNew(String adResourceId, String channelId) {
         int n = adResourceMapper.countOtherAdResourceIdByChannelIdByStateList(adResourceId, channelId, Arrays.asList(AdResource.PASS, AdResource.AUDITING));
-        log.info("hasOtherAdResourceUseChannelIdNew channelId={}, n={}", channelId, n);
+        log.info("hasOtherAdResourceUseChannelIdNew channelId={}, n={}", LogSanitizer.sanitize(channelId, 128), n);
         if (n > 0) {
             return true;
         } else {
@@ -780,13 +790,14 @@ public class AdResourceController {
     @Data
     public static class DelBody {
         @NotBlank
+        @Pattern(regexp = "^[A-Za-z0-9_-]{1,64}$")
         public String adResourceId;
     }
 
     @PostMapping("/del")
     public ResponseUtils.Result del(@RequestBody @Valid DelBody body) {
         AdResource adResource = adResourceMapper.getByAdResourceId(body.getAdResourceId());
-        log.info("del adResource={}", adResource);
+        log.info("del adResourceId={}", LogSanitizer.sanitize(body.getAdResourceId(), 64));
         int n = adResourceMapper.del(body.getAdResourceId());
         if (n > 0) {
             if (!hasOtherAdResourceUseChannelIdNew(adResource.getAdResourceId(), adResource.getChannelId())) {
@@ -801,26 +812,31 @@ public class AdResourceController {
     @Data
     public static class ArchiveBody {
         @NotBlank
+        @Pattern(regexp = "^[A-Za-z0-9_-]{1,64}$")
         public String adResourceId;
     }
 
+    @RootAuth
     @PostMapping("/archive")
     public ResponseUtils.Result archive(@RequestBody @Valid ArchiveBody body) {
-        log.info("archive adResourceId={}", body.getAdResourceId());
+        String safeId = LogSanitizer.sanitize(body.getAdResourceId(), 64);
+        log.info("archive adResourceId={}", safeId);
         int n = adResourceMapper.archive(AdResource.ARCHIVE, body.getAdResourceId());
         if (n > 0) {
             AdResource adResource = adResourceMapper.getByAdResourceId(body.getAdResourceId());
-            log.info("archive adResource={}", adResource);
+            log.info("archive adResourceId={}, state={}", safeId, LogSanitizer.sanitize(adResource.getState(), 32));
             if (!hasOtherAdResourceUseChannelIdNew(adResource.getAdResourceId(), adResource.getChannelId())) {
                 int m = adsenseChannelMapper.updateByChannelId(adResource.getChannelId(), AdsenseChannel.ARCHIVE);
-                log.info("archive adResourceId={}, m={}", body.getAdResourceId(), m);
+                log.info("archive adResourceId={}, m={}", safeId, m);
             }
             if (!environment.acceptsProfiles(Profiles.of("local-cms")) && StringUtils.isNotBlank(adResource.getAdPlatformInfo())) {
                 Map<String, Object> map = JsonUtils.toMap(adResource.getAdPlatformInfo());
                 if (map.get("createResultInfo") != null) {
-                    log.info("archive createResultInfo={}", map.get("createResultInfo"));
                     Map<String, Object> createResultInfoMap = (Map<String, Object>) map.get("createResultInfo");
                     if (createResultInfoMap.get("campaignIdList") != null && createResultInfoMap.get("advertiserId") != null) {
+                        log.info("archive platform campaigns={}, advertiserId={}",
+                                ((List<?>) createResultInfoMap.get("campaignIdList")).size(),
+                                LogSanitizer.sanitizeObject(createResultInfoMap.get("advertiserId")));
                         tikTokApiService.closeCampaign((String) createResultInfoMap.get("advertiserId"), ((List<String>)createResultInfoMap.get("campaignIdList")).toArray());
                     }
                 }
@@ -834,14 +850,16 @@ public class AdResourceController {
     @Data
     public static class BindRuleBody {
         @NotBlank
+        @Pattern(regexp = "^[A-Za-z0-9_-]{1,64}$")
         public String adResourceId;
         @NotNull
         public Long ruleId;
     }
 
+    @RootAuth
     @PostMapping("/rule/bind")
     public ResponseUtils.Result bindRule(@RequestBody @Valid BindRuleBody body) {
-        log.info("bindRule body={}", body);
+        log.info("bindRule adResourceId={}, ruleId={}", LogSanitizer.sanitize(body.getAdResourceId(), 64), body.getRuleId());
         int n = adResourceMapper.bindRule(body.getRuleId(), DateUtils.formatDate(System.currentTimeMillis()), body.getAdResourceId());
         if (n > 0) {
             return ResponseUtils.ok();
@@ -853,13 +871,14 @@ public class AdResourceController {
     @Data
     public static class UnbindRuleBody {
         @NotBlank
+        @Pattern(regexp = "^[A-Za-z0-9_-]{1,64}$")
         public String adResourceId;
     }
 
-    @NoAuth
+    @RootAuth
     @PostMapping("/rule/unbind")
     public ResponseUtils.Result unbindRule(@RequestBody @Valid UnbindRuleBody body) {
-        log.info("bindRule body={}", body);
+        log.info("unbindRule adResourceId={}", LogSanitizer.sanitize(body.getAdResourceId(), 64));
         int n = adResourceMapper.unBindRule(body.getAdResourceId());
         if (n > 0) {
             return ResponseUtils.ok();

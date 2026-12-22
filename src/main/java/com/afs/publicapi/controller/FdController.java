@@ -5,6 +5,7 @@ import com.afs.publicapi.dao.FdMapper;
 import com.afs.publicapi.dao.model.Fd;
 import com.afs.publicapi.utils.Page;
 import com.afs.publicapi.utils.ResponseUtils;
+import com.afs.utils.LogSanitizer;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,7 +38,7 @@ public class FdController {
     @NoAuth
     @PostMapping("/add")
     public ResponseUtils.Result add(@RequestHeader(value = "Current-Site") String site, @RequestBody AddBody body) {
-        log.info("add fd site={}", site);
+        log.info("add fd site={}", LogSanitizer.sanitize(site, 64));
         Fd info = toFd(body, site);
         int n = fdMapper.add(info);
         if (n > 0) {

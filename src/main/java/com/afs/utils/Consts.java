@@ -9,6 +9,7 @@ public class Consts {
     public static final String HeaderTimestamp = "admin-timestamp";
     public static final String HeaderSignature = "admin-signature";
     public static final String HeaderSignatureV2 = "admin-signature-v2";
+    public static final String HeaderBodySignatureV2 = "admin-body-signature-v2";
 
     public static final String HeaderProject = "admin-project";
     public static final String HeaderApp = "admin-app";

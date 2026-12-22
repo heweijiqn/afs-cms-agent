@@ -9,6 +9,7 @@ import com.afs.dao.model.AdResource;
 import com.afs.dao.model.AdsenseChannel;
 import com.afs.task.AdGroupInfoAndLastDayAdResourceTask;
 import com.afs.utils.JsonUtils;
+import com.afs.utils.LogSanitizer;
 import com.afs.utils.ResponseUtils;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.*;
 import javax.validation.Valid;
 import javax.validation.constraints.NotBlank;
 import javax.validation.constraints.NotEmpty;
+import javax.validation.constraints.Pattern;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Date;
@@ -47,7 +49,7 @@ public class OpenController {
     @Data
     public static class ArchiveBody {
         @NotEmpty
-        public List<String> list;
+        public List<@NotBlank @Pattern(regexp = "^[A-Za-z0-9_-]{1,64}$") String> list;
     }
 
     @NoAuth
@@ -67,17 +69,19 @@ public class OpenController {
             return ResponseUtils.error(-1, "部分活动不存在");
         }
 
-        log.info("archive list={}", body.getList());
+        log.info("archive listCount={}", body.getList().size());
         for (AdResource adResource : adResourceList) {
             String adResourceId = adResource.getAdResourceId();
-            log.info("archive adResource={}", adResource);
+            log.info("archive adResourceId={}, state={}", LogSanitizer.sanitize(adResourceId, 64),
+                    LogSanitizer.sanitize(adResource.getState(), 32));
             if (AdResource.ARCHIVE.equals(adResource.getState())) {
                 continue;
             }
             int n = adResourceMapper.archive(AdResource.ARCHIVE, adResourceId);
             if (n > 0) {
                 if (!hasOtherAdResourceUseChannelIdNew(adResource.getAdResourceId(), adResource.getChannelId())) {
-                    log.info("archive adResource updateByChannelId={}", adResource.getChannelId());
+                    log.info("archive adResource updateByChannelId={}",
+                            LogSanitizer.sanitize(adResource.getChannelId(), 128));
                     adsenseChannelMapper.updateByChannelId(adResource.getChannelId(), AdsenseChannel.ARCHIVE);
                 }
             }
@@ -87,7 +91,8 @@ public class OpenController {
 
     private boolean hasOtherAdResourceUseChannelIdNew(String adResourceId, String channelId) {
         int n = adResourceMapper.countOtherAdResourceIdByChannelIdByStateList(adResourceId, channelId, Arrays.asList(AdResource.PASS, AdResource.AUDITING));
-        log.info("hasOtherAdResourceUseChannelIdNew channelId={}, n={}", channelId, n);
+        log.info("hasOtherAdResourceUseChannelIdNew channelId={}, n={}",
+                LogSanitizer.sanitize(channelId, 128), n);
         if (n > 0) {
             return true;
         } else {

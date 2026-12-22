@@ -1,10 +1,11 @@
 package com.afs.controller;
 
-import com.afs.controller.filter.NoAuth;
+import com.afs.controller.filter.RootAuth;
 import com.afs.dao.AdResourceRuleMapper;
 import com.afs.dao.model.AdResourceRule;
 import com.afs.utils.Consts;
 import com.afs.utils.JsonUtils;
+import com.afs.utils.LogSanitizer;
 import com.afs.utils.Page;
 import com.afs.utils.ResponseUtils;
 import com.fasterxml.jackson.annotation.JsonFormat;
@@ -35,7 +36,6 @@ public class AdResourceRuleController {
         public String name;
     }
 
-    @NoAuth
     @PostMapping("/list")
     public ResponseUtils.Result getList(@RequestHeader(Consts.HeaderUserName) String userName, @RequestBody @Valid Request request,
                                         @RequestParam int pageIndex, @RequestParam int pageSize) {
@@ -98,7 +98,7 @@ public class AdResourceRuleController {
         public Double budgetChange;
     }
 
-    @NoAuth
+    @RootAuth
     @PostMapping("/add")
     public ResponseUtils.Result add(@RequestBody @Valid AddBody body, @RequestHeader(Consts.HeaderUserName) String userName) {
         AdResourceRule adResourceRule = new AdResourceRule();
@@ -131,7 +131,7 @@ public class AdResourceRuleController {
         public Double budgetChange;
     }
 
-    @NoAuth
+    @RootAuth
     @PostMapping("/edit")
     public ResponseUtils.Result edit(@RequestBody @Valid EditBody body) {
         AdResourceRule adResourceRule = new AdResourceRule();
@@ -158,11 +158,12 @@ public class AdResourceRuleController {
         public Long id;
     }
 
-    @NoAuth
+    @RootAuth
     @PostMapping("/del")
     public ResponseUtils.Result del(@RequestBody @Valid DelBody body) {
         AdResourceRule adResourceRule = adResourceRuleMapper.getById(body.getId());
-        log.info("del adResourceRule={}", adResourceRule);
+        log.info("del adResourceRuleId={}, type={}", body.getId(),
+                LogSanitizer.sanitizeObject(adResourceRule.getType()));
         int n = adResourceRuleMapper.delById(body.getId());
         if (n > 0) {
             return ResponseUtils.ok();

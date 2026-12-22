@@ -8,6 +8,7 @@ import com.afs.publicapi.dao.model.ConfigItem;
 import com.afs.publicapi.utils.AppUtils;
 import com.afs.publicapi.utils.JsonUtils;
 import com.afs.publicapi.utils.ResponseUtils;
+import com.afs.utils.LogSanitizer;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.jayway.jsonpath.internal.function.numeric.Min;
 import lombok.Data;
@@ -115,7 +116,8 @@ public class ArticleController {
     @GetMapping("/ccc/search/list")
     public ResponseUtils.Result getCccSearchList(@RequestHeader(value = "Current-Site") String site, @RequestParam String searchKeyword) {
         Map<String, Object> map = new HashMap<>();
-        log.info("site={}, searchKeyword={}", site, searchKeyword);
+        log.info("site={}, searchKeyword={}", LogSanitizer.sanitize(site, 64),
+                LogSanitizer.sanitize(searchKeyword, 128));
         List<ArticleInfo> articleInfoList = articleInfoMapper.getByKeywordFromTitle(site, searchKeyword, ArticleInfoMapper.INSIDE_SHOW, ArticleInfo.PASS, 20);
         if (articleInfoList.size() < 20) {
             articleInfoList.addAll(articleInfoMapper.getByKeywordFromFirstP(site, searchKeyword, ArticleInfoMapper.INSIDE_SHOW, ArticleInfo.PASS, 20));
@@ -164,15 +166,14 @@ public class ArticleController {
     public ResponseUtils.Result getArticleDetail(@RequestHeader(required = false, value = "User-Agent") String userAgent,
                                                  @RequestHeader(required = false, value = "referer") String referer,
                                                  @RequestHeader(value = "Current-Site") String site, @RequestParam String articleId) {
-        log.info("getArticleDetail articleId={}, site={}, userAgent={}, referer={}", articleId, site, userAgent, referer);
+        String safeArticleId = AppUtils.getArticleIdFixed(articleId);
+        log.info("getArticleDetail articleId={}, site={}, userAgent={}, referer={}",
+                safeArticleId, LogSanitizer.sanitize(site, 64),
+                LogSanitizer.sanitize(userAgent, 128), LogSanitizer.sanitize(referer, 128));
 
-        articleId = AppUtils.getArticleIdFixed(articleId);
-
-        ArticleInfo articleInfo = articleInfoMapper.getByArticleId(articleId);
-        if (articleInfo == null || "ARCHIVE".equals(articleInfo.getState())) {
-            if (articleInfo == null) {
-                log.error("articleId={} not found", articleId);
-            }
+        ArticleInfo articleInfo = articleInfoMapper.getPublicByArticleId(safeArticleId);
+        if (articleInfo == null) {
+            log.info("public article not found articleId={}", safeArticleId);
             Map<String, Object> map = new HashMap<>();
             map.put("websiteShow", false);
             return ResponseUtils.result(map);

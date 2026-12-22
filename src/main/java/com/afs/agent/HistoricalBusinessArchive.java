@@ -3,6 +3,7 @@ package com.afs.agent;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
@@ -15,26 +16,51 @@ import org.springframework.stereotype.Component;
 class HistoricalBusinessArchive {
     private final Path database;
     private final String jdbcUrl;
+    private final String username;
+    private final String password;
 
-    HistoricalBusinessArchive(@Value("${cms.console.archive-database:./data/imported-business}") String path) {
+    HistoricalBusinessArchive(@Value("${cms.console.archive-database:./data/imported-business}") String path,
+                              @Value("${cms.console.archive-database-user:archive_reader}") String username,
+                              @Value("${cms.console.archive-database-password:${AFS_ARCHIVE_DB_PASSWORD:}}")
+                              String configuredPassword) {
         if (path.contains(";")) throw new IllegalArgumentException("The archive path cannot contain JDBC options");
         Path base = Path.of(path).toAbsolutePath().normalize();
         database = Path.of(base + ".mv.db");
+        this.username = username == null || username.isBlank() ? "archive_reader" : username.strip();
+        String resolvedPassword = configuredPassword == null ? "" : configuredPassword;
+        if (resolvedPassword.isBlank()) {
+            Path keyFile = Path.of(base + ".key");
+            if (Files.isRegularFile(keyFile)) {
+                try {
+                    resolvedPassword = Files.readString(keyFile).strip();
+                } catch (Exception ignored) {
+                    resolvedPassword = "";
+                }
+            }
+        }
+        password = resolvedPassword;
         jdbcUrl = "jdbc:h2:file:" + base.toString().replace('\\', '/')
-                + ";IFEXISTS=TRUE;ACCESS_MODE_DATA=r;TRACE_LEVEL_FILE=0";
+                + ";IFEXISTS=TRUE;ACCESS_MODE_DATA=r";
     }
 
     boolean available() {
-        return Files.isRegularFile(database);
+        return Files.isRegularFile(database) && !password.isBlank();
     }
 
     String jdbcUrl() {
         return jdbcUrl;
     }
 
+    Connection openConnection() throws SQLException {
+        if (password.isBlank()) {
+            throw new SQLException("Archive database credentials are not configured");
+        }
+        return DriverManager.getConnection(jdbcUrl, username, password);
+    }
+
     Map<String, List<Map<String, Object>>> read() throws SQLException {
         if (!available()) return Map.of();
-        try (var connection = DriverManager.getConnection(jdbcUrl, "sa", "")) {
+        try (var connection = openConnection()) {
             var jdbc = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
             return Map.of(
                     "metrics", jdbc.queryForList("""
@@ -75,7 +101,7 @@ class HistoricalBusinessArchive {
 
     List<Map<String, Object>> article(String id) throws SQLException {
         if (!available()) return List.of();
-        try (var connection = DriverManager.getConnection(jdbcUrl, "sa", "")) {
+        try (var connection = openConnection()) {
             var jdbc = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
             return jdbc.queryForList("""
                     SELECT id AS "articleId", title, category, lang, CAST(terms AS VARCHAR) AS "terms",

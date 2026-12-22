@@ -114,15 +114,29 @@ async function authorization(path, method, credentials, bodyText?: string) {
     "admin-nonce": requestNonce(),
     "admin-timestamp": String(Date.now())
   };
-  if (bodyText !== undefined) headers["admin-body-md5"] = window.md5(bodyText);
+  if (secret.startsWith("sess_")) headers["admin-session"] = secret;
+  let hmacAvailable = true;
+  if (bodyText !== undefined) {
+    const bodySignature = await hmacSha256Hex(secret, bodyText);
+    if (bodySignature) {
+      headers["admin-body-signature-v2"] = bodySignature;
+    } else {
+      hmacAvailable = false;
+      headers["admin-body-md5"] = window.md5(bodyText);
+    }
+  }
   const sorted = Object.keys(headers).sort();
   const parameters = sorted.map(key => `${key}=${headers[key]}&`).join("");
   const endpoint = new URL(path, location.origin);
   const plain = `${endpoint.pathname}${endpoint.search}&${method}&${parameters}${secret}&`;
-  // New signature: HMAC-SHA256; MD5 stays for backward compatibility with older clients/proxies.
   const v2 = await hmacSha256Hex(secret, plain);
-  if (v2) headers["admin-signature-v2"] = v2;
-  return { ...headers, "admin-signature": window.md5(plain) };
+  if (v2 && hmacAvailable) {
+    headers["admin-signature-v2"] = v2;
+  } else {
+    // Legacy fallback is accepted only by loopback local-cms deployments.
+    headers["admin-signature"] = window.md5(plain);
+  }
+  return headers;
 }
 
 function validateEndpoint(path) {
@@ -140,7 +154,10 @@ export async function request(path: string, { body, method: explicitMethod, key,
   const method = explicitMethod || (body === undefined ? "GET" : "POST");
   const multipart = body instanceof FormData;
   const bodyText = body !== undefined && !multipart ? JSON.stringify(body) : undefined;
-  const headers = { Accept: "application/json", ...(anonymous ? {} : await authorization(path, method, realm.credentials, bodyText)) };
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    ...(anonymous ? {} : await authorization(path, method, realm.credentials, bodyText))
+  };
   if (site) headers["Current-Site"] = site;
   if (token && endpoint.pathname.startsWith("/open/")) headers.Authorization = token;
   if (key) headers["Idempotency-Key"] = key;
@@ -163,8 +180,22 @@ export async function request(path: string, { body, method: explicitMethod, key,
   return Number.isInteger(data.code) ? data.data : data;
 }
 
+export async function loginWithPassword(name: string, password: string, persistSession = false) {
+  const response = await request("/cms/user/login", {
+    body: { name, password },
+    anonymous: true
+  });
+  const sessionToken = response?.sessionToken;
+  if (typeof sessionToken !== "string" || !sessionToken.startsWith("sess_")) {
+    throw new Error("登录响应缺少会话签名令牌");
+  }
+  setCredentials(name, sessionToken, persistSession);
+  const { sessionToken: _discard, ...profile } = response;
+  return profile;
+}
+
 /**
- * Authenticated SSE stream reader over fetch() so console MD5 signatures and Basic auth work cleanly.
+ * Authenticated SSE stream reader over fetch() so HMAC-SHA256 signatures and Basic auth work cleanly.
  */
 export async function streamRequest(path: string, { body, method: explicitMethod, onEvent, signal }: StreamOptions = {}): Promise<void> {
   validateEndpoint(path);

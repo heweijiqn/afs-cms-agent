@@ -17,7 +17,7 @@ import org.springframework.context.annotation.Configuration;
 /**
  * OpenAPI 3 文档（springdoc，Swagger UI 挂在 {@code /swagger-ui.html}）。
  *
- * <p>接口分两套鉴权：{@code /cms/**} 用 {@code admin-*} 头 + MD5 签名，{@code /api/**} 用
+ * <p>接口分两套鉴权：{@code /cms/**} 用 {@code admin-*} 头 + HMAC-SHA256 签名，{@code /api/**} 用
  * {@code client-*} 头签名。两者都不是标准 Bearer，因此把签名头登记成 apiKey scheme，
  * 只用于说明「需要哪些头」；真实调用请用控制台或带签名的脚本。</p>
  */
@@ -43,12 +43,13 @@ public class OpenApiConfig {
 
                         **鉴权**
                         - `/cms/**`：需 `admin-console`、`admin-name`、`admin-nonce`、`admin-timestamp`、
-                          `admin-signature`；JSON 请求另需 `admin-body-md5`（请求体的 MD5）。
+                          `admin-signature-v2`；JSON 请求另需 `admin-body-signature-v2`（原文的 HMAC-SHA256）。
                         - `/api/**`：需 `client-app`、`client-nonce`、`client-timestamp`、`client-sign`。
                         - `/open/**`：内部维护接口，本地模式由本机密钥保护。
 
-                        **签名算法**：`MD5( 路径[?查询串] & 方法 & 按名称升序的 admin-* 头 & 密钥 & )`，
-                        结果为小写十六进制。密钥取自 `data/local-admin.key`（管理台）或应用密钥（开放接口）。
+                        **签名算法**：HMAC-SHA256(密钥, `路径[?查询串]&方法&按名称升序的 admin-* 头&密钥&`)，
+                        结果为小写十六进制。密钥取自 `data/local-admin.key`（本地管理台）或登录会话密钥。
+                        旧版 MD5 签名仅在回环 `local-cms` 开发模式下兼容。
                         """.formatted(
                         urlFor(baseUrl, "/swagger-ui.html"),
                         urlFor(baseUrl, "/v3/api-docs"),
@@ -60,10 +61,10 @@ public class OpenApiConfig {
         openApi.addExtension("x-api-docs-url", urlFor(baseUrl, "/v3/api-docs"));
         openApi.addExtension("x-api-stats-url", urlFor(baseUrl, "/openapi/stats"));
         openApi.setComponents(new Components()
-                .addSecuritySchemes(CONSOLE_SCHEME, signatureScheme("admin-signature",
-                        "管理控制台签名：MD5(路径&方法&admin-* 头&本机密钥&)，另需 admin-console/admin-name/admin-nonce/admin-timestamp"))
+                .addSecuritySchemes(CONSOLE_SCHEME, signatureScheme("admin-signature-v2",
+                        "管理控制台签名：HMAC-SHA256(路径&方法&admin-* 头&密钥&)，另需 admin-console/admin-name/admin-nonce/admin-timestamp"))
                 .addSecuritySchemes(CLIENT_SCHEME, signatureScheme("client-sign",
-                        "开放接口签名：MD5(路径&方法&client-* 头&应用密钥&)，另需 client-app/client-nonce/client-timestamp")));
+                        "开放接口签名：HMAC-SHA256(应用密钥, 排序后的查询参数)，另需 client-app/client-nonce/client-timestamp")));
         openApi.addSecurityItem(new SecurityRequirement().addList(CONSOLE_SCHEME));
         return openApi;
     }

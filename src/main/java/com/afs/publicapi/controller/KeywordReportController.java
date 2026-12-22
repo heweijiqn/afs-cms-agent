@@ -5,6 +5,7 @@ import com.afs.publicapi.dao.KeywordReportDateMapper;
 import com.afs.publicapi.dao.model.KeywordReportData;
 import com.afs.publicapi.utils.DateUtils;
 import com.afs.publicapi.utils.ResponseUtils;
+import com.afs.utils.LogSanitizer;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,7 +44,10 @@ public class KeywordReportController {
     @NoAuth
     @PostMapping("/report")
     public ResponseUtils.Result add(@RequestHeader(value = "Current-Site") String site, @RequestBody AddBody body) {
-        log.info("add site={}, body={}", site, body);
+        log.info("add site={}, articleIdLength={}, keywordLength={}",
+                LogSanitizer.sanitize(site, 64),
+                body.getArticleId() == null ? 0 : body.getArticleId().length(),
+                body.getKeyword() == null ? 0 : body.getKeyword().length());
         KeywordReportData data = toReportData(body);
         keywordReportDateMapper.add(data);
         localApiEventStore.record("keyword", site,

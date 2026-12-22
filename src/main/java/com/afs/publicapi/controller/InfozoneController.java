@@ -87,7 +87,8 @@ public class InfozoneController {
     @NoAuth
     @GetMapping("/related/article/list")
     public ResponseUtils.Result getCategoryArticleList(@RequestHeader(value = "Current-Site") String site, @RequestParam String articleId) {
-        ArticleInfo articleInfo = articleInfoMapper.getByArticleId(articleId);
+        String safeArticleId = AppUtils.getArticleIdFixed(articleId);
+        ArticleInfo articleInfo = articleInfoMapper.getPublicByArticleId(safeArticleId);
         if (articleInfo == null || articleInfo.getCategory() == null) return ResponseUtils.result(List.of());
         List<ArticleInfo> articleInfoList = articleInfoMapper.getByCategoryAndInsideShow(site, getCategoryPre(articleInfo.getCategory()), ArticleInfoMapper.INSIDE_SHOW, ArticleInfo.PASS);
         if (CollectionUtils.isEmpty(articleInfoList)) {
@@ -150,10 +151,10 @@ public class InfozoneController {
     @NoAuth
     @GetMapping("/article/detail")
     public ResponseUtils.Result getArticleDetail(@RequestParam String articleId) {
-        log.info("getArticleDetail articleId={}", articleId);
-        articleId = AppUtils.getArticleIdFixed(articleId);
+        String safeArticleId = AppUtils.getArticleIdFixed(articleId);
+        log.info("getArticleDetail articleId={}", safeArticleId);
 
-        ArticleInfo articleInfo = articleInfoMapper.getByArticleId(articleId);
+        ArticleInfo articleInfo = articleInfoMapper.getPublicByArticleId(safeArticleId);
 
         if (articleInfo == null) return ResponseUtils.error(-1, "Article not found");
         ArticleInfoVO articleInfoVO = toArticleInfoVOForDetail(articleInfo);
@@ -199,8 +200,9 @@ public class InfozoneController {
     @NoAuth
     @GetMapping("/feed/article/detail")
     public ResponseUtils.Result getFeedArticleDetail(@RequestParam String articleId) {
-        log.debug("getArticleDetail articleId={}", articleId);
-        ArticleInfo articleInfo = articleInfoMapper.getByArticleId(articleId);
+        String safeArticleId = AppUtils.getArticleIdFixed(articleId);
+        log.debug("getArticleDetail articleId={}", safeArticleId);
+        ArticleInfo articleInfo = articleInfoMapper.getPublicByArticleId(safeArticleId);
         if (articleInfo == null) return ResponseUtils.error(-1, "Article not found");
         ArticleInfoVO articleInfoVO = toArticleInfoVOForDetail(articleInfo);
         return ResponseUtils.result(articleInfoVO);

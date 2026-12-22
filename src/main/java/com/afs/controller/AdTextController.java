@@ -1,7 +1,6 @@
 package com.afs.controller;
 
 
-import com.afs.controller.filter.NoAuth;
 import com.afs.controller.filter.RootAuth;
 import com.afs.dao.AdTextMapper;
 import com.afs.dao.model.AdText;
@@ -61,7 +60,6 @@ public class AdTextController {
         return materialsVO;
     }
 
-    @NoAuth
     @PostMapping("/list")
     public ResponseUtils.Result getList(@RequestBody @Valid ListRequest request) {
         Page page = new Page();
@@ -91,7 +89,6 @@ public class AdTextController {
         return adText;
     }
 
-    @NoAuth
     @RootAuth
     @PostMapping("/add")
     public ResponseUtils.Result add(@RequestBody @Valid AddBody body, @RequestHeader(Consts.HeaderUserName) String userName) {
@@ -108,7 +105,6 @@ public class AdTextController {
         private String name;
     }
 
-    @NoAuth
     @RootAuth
     @PostMapping("/edit")
     public ResponseUtils.Result edit(@RequestBody @Valid EditBody body, @RequestHeader(Consts.HeaderUserName) String userName) {
@@ -147,7 +143,7 @@ public class AdTextController {
         private Long id;
     }
 
-    @NoAuth
+    @RootAuth
     @PostMapping("/del")
     public ResponseUtils.Result del(@RequestBody DelRequest request, @RequestHeader(Consts.HeaderUserName) String userName) {
         int n = adTextMapper.del(request.getId());

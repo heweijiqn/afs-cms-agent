@@ -1,7 +1,6 @@
 package com.afs.controller;
 
 import com.afs.agent.AiImageGenerator;
-import com.afs.controller.filter.NoAuth;
 import com.afs.service.HttpService;
 import com.afs.service.RefreshTokenService;
 import com.afs.utils.Coder;
@@ -51,7 +50,6 @@ public class AiImageController {
         public String desc;
     }
 
-    @NoAuth
     @PostMapping("/ai/image/create")
     public ResponseUtils.Result createImage(@RequestBody @Valid CreateImageBody body) {
         if (aiImageGenerator != null) {

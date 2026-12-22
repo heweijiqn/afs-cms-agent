@@ -5,6 +5,7 @@ import com.afs.dao.AdAccountInfoMapper;
 import com.afs.dao.UserMapper;
 import com.afs.dao.model.AdAccountInfo;
 import com.afs.dao.model.User;
+import com.afs.service.PasswordService;
 import com.afs.utils.*;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -32,6 +33,8 @@ public class UserAccountController {
     UserMapper userMapper;
     @Autowired
     AdAccountInfoMapper adAccountInfoMapper;
+    @Autowired
+    PasswordService passwordService;
 
     @GetMapping("/user/account/get")
     public ResponseUtils.Result getUserAccount(@RequestHeader(Consts.HeaderUserName) String loginUserName, @RequestParam String name) {
@@ -70,7 +73,7 @@ public class UserAccountController {
         UserVO vo = new UserVO();
         vo.setName(e.getName());
         vo.setDesc(e.getDesc());
-        vo.setPassword(showPassword ? e.getPassword() : "");
+        vo.setPassword("");
         vo.setAutoArticle(e.getAutoArticle());
         vo.setAutoCampaign(e.getAutoCampaign());
         vo.setShowMaterial(e.getShowMaterial());
@@ -122,11 +125,13 @@ public class UserAccountController {
             return ResponseUtils.error( -1, "site list is empty");
         }
 
-        User user = toUser(body);
+        String initialCredential = AppUtils.getPassword();
+        User user = toUser(body, initialCredential);
         int n = userMapper.add(user);
         if (n > 0) {
             if (includeInitialCredential) {
-                return ResponseUtils.result(java.util.Map.of("name", user.getName(), "initialCredential", user.getPassword()));
+                return ResponseUtils.result(java.util.Map.of("name", user.getName(),
+                        "initialCredential", initialCredential));
             }
             return ResponseUtils.ok();
         } else {
@@ -134,7 +139,7 @@ public class UserAccountController {
         }
     }
 
-    private User toUser(AddBody body) {
+    private User toUser(AddBody body, String rawPassword) {
         User user = new User();
         user.setName(body.getName());
         user.setDesc(body.getDesc());
@@ -148,7 +153,7 @@ public class UserAccountController {
         } else {
             user.setAdAccountList(JsonUtils.toJsonString(body.getAdAccountList()));
         }
-        user.setPassword(AppUtils.getPassword());
+        user.setPassword(passwordService.encode(rawPassword));
         user.setAutoArticle(body.getAutoArticle());
         user.setAutoCampaign(body.getAutoCampaign());
         user.setShowMaterial(body.getShowMaterial() != null? body.getShowMaterial() : false);

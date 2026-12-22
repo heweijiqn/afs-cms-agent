@@ -1,9 +1,11 @@
 """Signed HTTP client for the local AFS CMS test harness.
 
 Signature contract (see AuthInterceptor):
-    md5( requestURI + "&" + METHOD + "&"
-         + join(sorted("admin-*" headers except admin-signature) as "k=v&")
-         + secret + "&" )
+    HMAC-SHA256(secret,
+        requestURI + "&" + METHOD + "&"
+        + join(sorted("admin-*" headers except admin-signature*) as "k=v&")
+        + secret + "&")
+    JSON mutations also send HMAC-SHA256(secret, raw_body) as admin-body-signature-v2.
 """
 from __future__ import annotations
 
@@ -72,19 +74,17 @@ class CmsClient:
         if self.console:
             headers["admin-console"] = "1"
         if body_text is not None:
-            headers["admin-body-md5"] = hashlib.md5(body_text.encode("utf-8")).hexdigest()
+            headers["admin-body-signature-v2"] = hmac.new(
+                self.secret.encode("utf-8"), body_text.encode("utf-8"), hashlib.sha256).hexdigest()
         ordered = sorted(
             (k, v) for k, v in headers.items()
-            if k.startswith("admin-") and k != "admin-signature"
+            if k.startswith("admin-") and not k.startswith("admin-signature")
         )
         parameter_text = "".join(f"{k}={v}&" for k, v in ordered)
         endpoint = path.split("#")[0]
         plain = f"{endpoint}&{method.upper()}&{parameter_text}{self.secret}&"
-        # Primary signature: HMAC-SHA256 (admin-signature-v2). MD5 is kept for clients/proxies that
-        # still only understand the legacy contract.
         headers["admin-signature-v2"] = hmac.new(
             self.secret.encode("utf-8"), plain.encode("utf-8"), hashlib.sha256).hexdigest()
-        headers["admin-signature"] = hashlib.md5(plain.encode("utf-8")).hexdigest()
         return headers
 
     # --------------------------------------------------------------- request

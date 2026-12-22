@@ -1,6 +1,5 @@
 package com.afs.controller;
 
-import com.afs.controller.filter.NoAuth;
 import com.afs.service.AliUploadFileService;
 import com.afs.service.HttpService;
 import com.afs.service.LocalMediaStore;
@@ -35,7 +34,6 @@ public class AliUploadFileController {
     @Autowired(required = false)
     LocalMediaStore localMedia;
 
-    @NoAuth
     @ResponseBody
     @PostMapping("/upload/file")
     public Object uploadFile(@RequestParam("file") MultipartFile file) throws IOException {

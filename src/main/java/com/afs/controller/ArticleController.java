@@ -1,6 +1,5 @@
 package com.afs.controller;
 
-import com.afs.controller.filter.NoAuth;
 import com.afs.dao.*;
 import com.afs.service.FeishuReportService;
 import com.afs.service.HttpService;
@@ -18,6 +17,7 @@ import org.springframework.web.bind.annotation.*;
 import javax.validation.Valid;
 import javax.validation.constraints.NotBlank;
 import javax.validation.constraints.NotNull;
+import javax.validation.constraints.Pattern;
 import java.util.*;
 import java.util.stream.Collectors;
 import org.springframework.http.*;
@@ -277,7 +277,9 @@ public class ArticleController {
                 String otherInfo = ArticleInfo.getOtherInfoAfterAddInfo("newVersionInfo", JsonUtils.toJsonString(newVersionInfo), articleInfoDb.getOtherInfo());
                 articleInfo.setOtherInfo(otherInfo);
                 articleInfo.setState(ArticleInfo.UPDATE_AUDITING);
-                log.info("updateArticleInfo articleInfo={}", articleInfo);
+                log.info("updateArticleInfo articleId={}, state={}",
+                        LogSanitizer.sanitize(articleInfo.getArticleId(), 64),
+                        LogSanitizer.sanitize(articleInfo.getState(), 32));
                 n = articleInfoMapper.updateArticleInfo(articleInfo);
             }
         }
@@ -334,7 +336,11 @@ public class ArticleController {
 
     @PostMapping("/audit")
     public ResponseUtils.Result audit(@RequestHeader(Consts.HeaderUserName) String userName, @RequestBody @Valid AuditBody body) {
-        log.info("audit userName={}, body={}", userName, body);
+        log.info("audit userName={}, articleId={}, state={}, site={}",
+                LogSanitizer.sanitize(userName, 64),
+                LogSanitizer.sanitize(body.getArticleId(), 64),
+                LogSanitizer.sanitize(body.getState(), 32),
+                LogSanitizer.sanitize(body.getSite(), 64));
         User user = userMapper.get(userName);
         if (user.getRoot() == User.CommonUser && !user.getAutoArticle()) {
             return ResponseUtils.error(-1, "no permission");
@@ -364,7 +370,7 @@ public class ArticleController {
         if (body.getState().equals(ArticleInfo.PASS) && ArticleInfo.UPDATE_AUDITING.equals(articleInfo.getState())) {
             if (StringUtils.isNotBlank(articleInfo.getOtherInfo())) {
                 Map<String, Object> map = JsonUtils.toMap(articleInfo.getOtherInfo());
-                log.debug("audit map={}", map);
+                log.debug("audit newVersion={}", map.containsKey("newVersionInfo"));
                 if (map.get("newVersionInfo") != null) {
                     Map<String, Object> newDataMap = JsonUtils.toMap((String) map.get("newVersionInfo"));
                     articleInfo.setArticleId(body.getArticleId());
@@ -378,7 +384,7 @@ public class ArticleController {
                     articleInfo.setState(ArticleInfo.PASS);
                     articleInfo.setInsideShow(newDataMap.get("insideShow") != null ? (Integer) newDataMap.get("insideShow") : articleInfo.getInsideShow());
                     articleInfo.setFirstPart(newDataMap.get("firstP") != null ? (String) newDataMap.get("firstP") : articleInfo.getFirstPart());
-                    log.debug("audit articleInfo={}", articleInfo);
+                    log.debug("audit publish articleId={}", LogSanitizer.sanitize(body.getArticleId(), 64));
                     n = articleInfoMapper.updateArticleInfo(articleInfo);
                 }
             }
@@ -431,17 +437,14 @@ public class ArticleController {
         return ResponseUtils.result(resultList);
     }
 
-    @NoAuth
     @GetMapping("/keyword/gaData/list")
     public ResponseUtils.Result getGaData(@RequestParam String articleId,
             @RequestHeader(value = Consts.HeaderUserName, required = false) String userName) {
-        if (environment.acceptsProfiles(Profiles.of("local-cms"))) {
-            User user = userMapper.get(userName);
-            ArticleInfo article = articleInfoMapper.getByArticleId(articleId);
-            if (article == null || user == null || (user.getRoot() != User.RootUser
-                    && !Objects.equals(user.getPartner(), article.getPartner()))) {
-                throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "文章不存在或无权查看");
-            }
+        User user = userMapper.get(userName);
+        ArticleInfo article = articleInfoMapper.getByArticleId(articleId);
+        if (article == null || user == null || (user.getRoot() != User.RootUser
+                && !Objects.equals(user.getPartner(), article.getPartner()))) {
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "文章不存在或无权查看");
         }
         List<KeywordReportData> list = keywordReportDateMapper.getCountDataList(articleId, DateUtils.getFormatDayFromToday(-15));
         Set<String> pdSet = list.stream().map(e -> e.getPd()).collect(Collectors.toCollection(LinkedHashSet::new));
@@ -470,12 +473,14 @@ public class ArticleController {
     @Data
     public static class CloudflareCache {
         @NotBlank
+        @Pattern(regexp = "^[A-Za-z0-9_.:-]{1,128}$")
         public String site;
-        public List<String> data;
+        public List<@Pattern(regexp = "^[^\\p{Cntrl}]{1,512}$") String> data;
+        @NotBlank
+        @Pattern(regexp = "files|prefixes|tags|hosts")
         public String type;
     }
 
-    @NoAuth
     @PostMapping("/cache/clear")
     public ResponseUtils.Result clearCache(@RequestBody @Valid CloudflareCache body,
                                            @RequestHeader(value = Consts.HeaderUserName, required = false) String userName,
@@ -485,7 +490,10 @@ public class ArticleController {
                 (cacheKey.isBlank() || !cacheKey.equals(token))) {
             return ResponseUtils.error(-1, "权限验证失败");
         }
-        log.info("clearCache body={}", body);
+        log.info("clearCache site={}, type={}, dataCount={}",
+                LogSanitizer.sanitize(body.getSite(), 128),
+                LogSanitizer.sanitize(body.getType(), 32),
+                body.getData() == null ? 0 : body.getData().size());
         if (cloudflareKey.isBlank()) return ResponseUtils.error(-1, "缓存连接器未配置");
         String zoneId = (String) JsonUtils.toMap(zoneMap).get(body.getSite());
         if (zoneId == null) {
@@ -504,7 +512,7 @@ public class ArticleController {
         String requestBody = buildRequestBodyAsString(body.getType(), body.getData());
         String response = httpService.post(headerMap, requestBody, apiUrl);
         Map<String, Object> map = JsonUtils.toMap(response);
-        log.info("clearCache response={}", response);
+        log.info("clearCache success={}", map.get("success"));
         if (map.get("success") != null && (Boolean) map.get("success")) {
             return ResponseUtils.ok();
         } else {

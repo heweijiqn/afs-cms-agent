@@ -94,7 +94,6 @@ public class AdMaterialController {
         return materialsVO;
     }
 
-    @NoAuth
     @PostMapping("/list")
     public ResponseUtils.Result getList(@RequestBody @Valid ListRequest request) {
         Page page = new Page();
@@ -167,7 +166,6 @@ public class AdMaterialController {
         return material;
     }
 
-    @NoAuth
     @RootAuth
     @PostMapping("/add")
     public ResponseUtils.Result add(@RequestBody @Valid List<AddBody> bodyList, @RequestHeader(Consts.HeaderUserName) String userName) {
@@ -196,7 +194,6 @@ public class AdMaterialController {
         private Integer duration;
     }
 
-    @NoAuth
     @RootAuth
     @PostMapping("/edit")
     public ResponseUtils.Result edit(@RequestBody @Valid EditBody body, @RequestHeader(Consts.HeaderUserName) String userName) {
@@ -233,7 +230,7 @@ public class AdMaterialController {
         private List<Long> idList;
     }
 
-    @NoAuth
+    @RootAuth
     @PostMapping("/del")
     public ResponseUtils.Result del(@RequestBody DelRequest request, @RequestHeader(Consts.HeaderUserName) String userName) {
         int n = materialsMapper.deleteByIdList(request.getIdList());

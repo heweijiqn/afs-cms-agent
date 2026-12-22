@@ -33,6 +33,12 @@ class ConsoleSimulationController {
                 context.exampleRules(), context.exampleChannel(), history.available(), archive.available());
     }
 
+    @GetMapping("/cms/console/mode")
+    Map<String, Object> mode() {
+        return Map.of("mode", "simulation", "requireStaffLogin", requireStaffLogin,
+                "hasLogReport", history.available(), "hasArchiveData", archive.available());
+    }
+
     @GetMapping("/cms/console/log-report")
     HistoricalLogReport.Report logReport() throws IOException {
         return history.read();

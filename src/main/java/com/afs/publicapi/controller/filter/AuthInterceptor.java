@@ -2,6 +2,7 @@ package com.afs.publicapi.controller.filter;
 
 import com.afs.publicapi.dao.AppInfoMapper;
 import com.afs.publicapi.dao.model.AppInfo;
+import com.afs.utils.LogSanitizer;
 import com.afs.publicapi.utils.*;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -13,8 +14,12 @@ import org.springframework.web.servlet.HandlerInterceptor;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Map;
 import java.util.TreeMap;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 @Slf4j
 @Component
@@ -33,7 +38,9 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
         HandlerMethod handlerMethod = (HandlerMethod) object;
         Method method = handlerMethod.getMethod();
-        log.debug("preHandle path={}, origin={}", httpServletRequest.getRequestURI(), httpServletRequest.getHeader("Origin"));
+        log.debug("preHandle path={}, origin={}",
+                LogSanitizer.sanitize(httpServletRequest.getRequestURI(), 256),
+                LogSanitizer.sanitize(httpServletRequest.getHeader("Origin"), 128));
         if (method.isAnnotationPresent(NoAuth.class)) {
             return true;
         }
@@ -94,9 +101,17 @@ public class AuthInterceptor implements HandlerInterceptor {
             sortedParams.append(param.getKey()).append("=").append(param.getValue()).append("&");
         }
 
-        sortedParams.append("secretKey=").append(appInfo.getAppSecret());
-        String unconfirmedSign = Coder.from(sortedParams.toString()).md5().asHexLower();
-        boolean result = StringUtils.equals(unconfirmedSign, originalSign);
-        return result;
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(appInfo.getAppSecret().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] digest = mac.doFinal(sortedParams.toString().getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte value : digest) hex.append(String.format("%02x", value));
+            return MessageDigest.isEqual(hex.toString().getBytes(StandardCharsets.US_ASCII),
+                    StringUtils.defaultString(originalSign).toLowerCase(java.util.Locale.ROOT)
+                            .getBytes(StandardCharsets.US_ASCII));
+        } catch (Exception failure) {
+            return false;
+        }
     }
 }

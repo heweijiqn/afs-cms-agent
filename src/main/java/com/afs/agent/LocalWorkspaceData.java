@@ -1,11 +1,11 @@
 package com.afs.agent;
 
 import com.afs.utils.ResponseUtils;
+import com.afs.service.PasswordService;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Locale;
@@ -28,13 +28,16 @@ class LocalWorkspaceData implements ApplicationRunner {
     private final TransactionTemplate transactions;
     private final HistoricalBusinessArchive archive;
     private final HistoricalLogReport history;
+    private final PasswordService passwords;
 
     LocalWorkspaceData(JdbcTemplate database, TransactionTemplate transactions,
-                       HistoricalBusinessArchive archive, HistoricalLogReport history) {
+                       HistoricalBusinessArchive archive, HistoricalLogReport history,
+                       PasswordService passwords) {
         this.database = database;
         this.transactions = transactions;
         this.archive = archive;
         this.history = history;
+        this.passwords = passwords;
     }
 
     @Override
@@ -43,6 +46,7 @@ class LocalWorkspaceData implements ApplicationRunner {
         Files.createDirectories(key.getParent());
         if (!Files.exists(key)) Files.writeString(key, UUID.randomUUID().toString(), StandardOpenOption.CREATE_NEW);
         String localAdminKey = Files.readString(key).strip();
+        String localAdminPasswordHash = passwords.encode(localAdminKey);
         if (database.queryForObject("SELECT COUNT(*) FROM `user` WHERE name = 'local-admin'", Integer.class) == 0) {
             database.update("""
                     INSERT INTO `user` (name, password, root, partner, status, auto_article, auto_campaign, show_material,
@@ -51,7 +55,7 @@ class LocalWorkspaceData implements ApplicationRunner {
                         '林泽楷 (Admin)', 'admin@afs-media.com', '+86 186-2109-8860',
                         '海外商业化增长中心', '系统超级管理员 · 投放总监', 'Asia/Shanghai', 'teal',
                         '负责全渠道（TikTok / Meta / Google / Taboola + AdSense）投放预算审批、规则风控与系统权限管理。')
-                    """, localAdminKey);
+                    """, localAdminPasswordHash);
         } else {
             // 仅当账号密码为空时补充默认密码，保留用户自行修改后的登录密码。
             database.update("""
@@ -65,10 +69,10 @@ class LocalWorkspaceData implements ApplicationRunner {
                         job_title = CASE WHEN COALESCE(job_title, '') = '' THEN '系统超级管理员 · 投放总监' ELSE job_title END,
                         `desc` = CASE WHEN COALESCE(`desc`, '') = '' THEN '负责全渠道（TikTok / Meta / Google / Taboola + AdSense）投放预算审批、规则风控与系统权限管理。' ELSE `desc` END
                     WHERE name = 'local-admin'
-                    """, localAdminKey);
+                    """, localAdminPasswordHash);
         }
-        seedAdminAlias(localAdminKey);
-        seedOperatorProfiles(localAdminKey);
+        seedAdminAlias(localAdminPasswordHash);
+        seedOperatorProfiles(localAdminPasswordHash);
         transactions.executeWithoutResult(status -> {
             if (migrated("iso-639-languages-v1")) return;
             var languages = Arrays.stream(Locale.getISOLanguages()).map(Locale::forLanguageTag).distinct()
@@ -81,7 +85,7 @@ class LocalWorkspaceData implements ApplicationRunner {
             database.update("INSERT INTO local_migration(name) VALUES ('iso-639-languages-v1')");
         });
         if (!archive.available() || (migrated("imported-business-v1") && migrated("archived-operators-v1"))) return;
-        try (var connection = DriverManager.getConnection(archive.jdbcUrl(), "sa", "")) {
+        try (var connection = archive.openConnection()) {
             var source = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
             transactions.executeWithoutResult(status -> {
                 if (!migrated("imported-business-v1")) importArchive(source);
@@ -104,7 +108,7 @@ class LocalWorkspaceData implements ApplicationRunner {
         return database.queryForObject("SELECT COUNT(*) FROM local_migration WHERE name = ?", Integer.class, name) > 0;
     }
 
-    private void seedAdminAlias(String localAdminKey) {
+    private void seedAdminAlias(String passwordHash) {
         try {
             Integer exists = database.queryForObject("SELECT COUNT(*) FROM `user` WHERE name = 'admin'", Integer.class);
             if (exists == null || exists == 0) {
@@ -115,14 +119,14 @@ class LocalWorkspaceData implements ApplicationRunner {
                             '林泽楷 (Admin)', 'admin@afs-media.com', '+86 186-2109-8860',
                             '海外商业化增长中心', '系统超级管理员 · 投放总监', 'Asia/Shanghai', 'teal',
                             '负责全渠道（TikTok / Meta / Google / Taboola + AdSense）投放预算审批、规则风控与系统权限管理。')
-                        """, localAdminKey);
+                        """, passwordHash);
             }
         } catch (Exception ignored) {
             // Keep resilient across minimal test schemas.
         }
     }
 
-    private void seedOperatorProfiles(String localAdminKey) {
+    private void seedOperatorProfiles(String passwordHash) {
         String[][] profiles = {
                 {"alex.chen", "陈亚历 (Alex Chen)", "alex.chen@afs-media.com", "+86 138-1024-5501", "北美 TikTok 增长组", "北美 TikTok 买量负责人", "teal"},
                 {"sarah.lin", "林莎拉 (Sarah Lin)", "sarah.lin@afs-media.com", "+86 139-2088-6102", "Meta 信息流增长组", "Meta 信息流增长经理", "indigo"},
@@ -146,7 +150,7 @@ class LocalWorkspaceData implements ApplicationRunner {
                             job_title = CASE WHEN COALESCE(job_title, '') = '' THEN ? ELSE job_title END,
                             avatar_color = CASE WHEN COALESCE(avatar_color, '') = '' OR avatar_color = 'teal' THEN ? ELSE avatar_color END
                         WHERE name = ?
-                        """, localAdminKey, p[1], p[2], p[3], p[4], p[5], p[6], p[0]);
+                        """, passwordHash, p[1], p[2], p[3], p[4], p[5], p[6], p[0]);
             } catch (Exception ignored) {
                 // Schema columns may not exist in minimal unit tests.
             }

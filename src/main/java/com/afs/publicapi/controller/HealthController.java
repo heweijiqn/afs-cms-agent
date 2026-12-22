@@ -3,6 +3,7 @@ package com.afs.publicapi.controller;
 import com.afs.publicapi.controller.filter.NoAuth;
 import com.afs.publicapi.service.FeishuReportService;
 import com.afs.publicapi.utils.ResponseUtils;
+import com.afs.utils.LogSanitizer;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.queue.CircularFifoQueue;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -58,7 +59,7 @@ public class HealthController {
     @NoAuth
     @PostMapping("/healthX")
     ResponseUtils.Result healthX(@RequestBody Map<String, Object> mapRequest) {
-        log.info("healthX mapRequest={}", mapRequest);
+        log.info("healthX payloadSize={}", mapRequest == null ? 0 : mapRequest.size());
         Map<String, String> map = new HashMap<>();
         map.put("api", "ok");
         return ResponseUtils.result(map);

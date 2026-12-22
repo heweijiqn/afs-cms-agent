@@ -14,6 +14,8 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.springframework.web.servlet.HandlerInterceptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
+import java.util.ArrayList;
+import java.util.List;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
@@ -32,10 +34,15 @@ public class AfsConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        // Swagger / OpenAPI 文档与接口统计不走签名校验，否则浏览器无法打开 /swagger-ui.html。
+        // /api/** has its own signed-client interceptor. Documentation is only
+        // public on loopback local-cms; external profiles require a signed admin request.
+        List<String> excluded = new ArrayList<>(List.of("/api/**"));
+        if (environment.acceptsProfiles(Profiles.of("local-cms"))) {
+            excluded.addAll(List.of("/v3/api-docs/**", "/v3/api-docs",
+                    "/swagger-ui/**", "/swagger-ui.html", "/webjars/**"));
+        }
         registry.addInterceptor(authInterceptor)
-                .excludePathPatterns("/api/**", "/v3/api-docs/**", "/v3/api-docs",
-                        "/swagger-ui/**", "/swagger-ui.html", "/webjars/**", "/openapi/**")
+                .excludePathPatterns(excluded)
                 .order(1);
     }
 

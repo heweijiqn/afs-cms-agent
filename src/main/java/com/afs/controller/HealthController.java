@@ -11,6 +11,7 @@ import com.afs.service.DistributeLockService;
 import com.afs.service.FeishuReportService;
 import com.afs.service.OpDailyReportService;
 import com.afs.utils.DateUtils;
+import com.afs.utils.LogSanitizer;
 import com.afs.utils.ResponseUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.queue.CircularFifoQueue;
@@ -77,7 +78,7 @@ public class HealthController {
     @NoAuth
     @PostMapping("/healthX")
     ResponseUtils.Result healthX(@RequestBody Map<String, Object> mapRequest) throws Exception {
-        log.info("healthX mapRequest={}", mapRequest);
+        log.info("healthX payloadSize={}", mapRequest == null ? 0 : mapRequest.size());
         Map<String, String> map = new HashMap<>();
         map.put(env + "cms", "ok");
         return ResponseUtils.result(map);

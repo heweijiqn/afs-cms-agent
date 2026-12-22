@@ -1,6 +1,7 @@
 package com.afs.controller;
 
 import com.afs.config.ApiStatistics;
+import com.afs.controller.filter.RootAuth;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -21,6 +22,7 @@ public class ApiStatsController {
     }
 
     @GetMapping("/openapi/stats")
+    @RootAuth
     public Map<String, Object> stats(@RequestParam(defaultValue = "false") boolean detail) {
         ApiStatistics.Snapshot snapshot = statistics.compute();
         Map<String, Object> payload = snapshot.toMap();

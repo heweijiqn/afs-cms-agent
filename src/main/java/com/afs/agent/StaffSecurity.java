@@ -39,7 +39,8 @@ class StaffSecurity {
     SecurityFilterChain staffRoutes(HttpSecurity http) throws Exception {
         return http
                 .authorizeRequests(routes -> routes
-                        .antMatchers(HttpMethod.GET, "/", "/index.html", "/console", "/console/**", "/cms/console/bootstrap").permitAll()
+                        .antMatchers(HttpMethod.GET, "/", "/index.html", "/console", "/console/**", "/cms/console/mode").permitAll()
+                        .antMatchers(HttpMethod.GET, "/cms/console/bootstrap").authenticated()
                         .antMatchers(HttpMethod.GET, "/cms/console/log-report", "/cms/console/archive-data",
                                 "/cms/console/channel-credentials", "/cms/console/local-api", "/api/**").authenticated()
                         .antMatchers(HttpMethod.POST, "/cms/console/channel-credentials", "/cms/console/local-api", "/api/**").hasRole("OPERATOR")

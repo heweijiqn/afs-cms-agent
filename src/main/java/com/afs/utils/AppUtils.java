@@ -3,8 +3,8 @@ package com.afs.utils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.expression.ExpressionParser;
+import org.springframework.expression.spel.support.SimpleEvaluationContext;
 import org.springframework.expression.spel.standard.SpelExpressionParser;
-import org.springframework.expression.spel.support.StandardEvaluationContext;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -77,21 +77,31 @@ public class AppUtils {
     }
 
     public static Boolean parseExpression(String expression, Map<String, Object> paramMap) {
-        log.debug("parseExpression expression={}, paramMap={}", expression, paramMap);
-        String exp = expression.replace("ROI", "#ROI").replace("PROFIT", "#PROFIT").replace("REVENUE", "#REVENUE").replace("AD_SPEND", "#AD_SPEND");
-
+        if (StringUtils.isBlank(expression) || expression.length() > 512) {
+            throw new IllegalArgumentException("Expression is empty or too long");
+        }
+        String exp = expression.strip()
+                .replaceAll("(?<![#A-Za-z0-9_])(ROI|PROFIT|REVENUE|AD_SPEND)\\b", "#$1");
+        if (!exp.matches("[#A-Za-z0-9_.+\\-*/()<>=!&| ]{1,512}")) {
+            throw new IllegalArgumentException("Expression contains unsupported characters");
+        }
+        String withoutVariables = exp.replaceAll("#(ROI|PROFIT|REVENUE|AD_SPEND)\\b", "");
+        if (withoutVariables.matches(".*[A-Za-z_].*")) {
+            throw new IllegalArgumentException("Expression contains unsupported identifiers");
+        }
+        log.debug("parseExpression expression={}", LogSanitizer.sanitize(expression, 256));
         ExpressionParser parser = new SpelExpressionParser();
-        StandardEvaluationContext context = new StandardEvaluationContext();
-        context.setVariable("ROI", paramMap.get("ROI"));
-        context.setVariable("PROFIT", paramMap.get("PROFIT"));
-        context.setVariable("REVENUE", paramMap.get("REVENUE"));
-        context.setVariable("AD_SPEND", paramMap.get("AD_SPEND"));
+        SimpleEvaluationContext context = SimpleEvaluationContext.forReadOnlyDataBinding().build();
+        context.setVariable("ROI", paramMap == null ? null : paramMap.get("ROI"));
+        context.setVariable("PROFIT", paramMap == null ? null : paramMap.get("PROFIT"));
+        context.setVariable("REVENUE", paramMap == null ? null : paramMap.get("REVENUE"));
+        context.setVariable("AD_SPEND", paramMap == null ? null : paramMap.get("AD_SPEND"));
         boolean result = parser.parseExpression(exp).getValue(context, Boolean.class);
         return result;
     }
 
     public static String getChannelIdByLandingPageUrl(String landingPageUrl) {
-        log.debug("getChannelId landingPageUrl={}", landingPageUrl);
+        log.debug("getChannelId landingPageUrl={}", LogSanitizer.sanitize(landingPageUrl, 256));
         String[] array = landingPageUrl.split("channel=");
         String channelId;
         if (array[1].contains("&")) {

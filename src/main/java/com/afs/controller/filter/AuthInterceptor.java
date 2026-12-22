@@ -2,6 +2,7 @@ package com.afs.controller.filter;
 
 import com.afs.dao.UserMapper;
 import com.afs.dao.model.User;
+import com.afs.service.SessionTokenService;
 import com.afs.utils.*;
 import com.afs.controller.filter.CmsJsonBodyFilter.CachedBodyRequest;
 import lombok.extern.slf4j.Slf4j;
@@ -34,7 +35,7 @@ import java.util.Locale;
 public class AuthInterceptor implements HandlerInterceptor {
     private static final String CONSOLE_HEADER = "admin-console";
     private static final String BODY_HASH_HEADER = "admin-body-md5";
-    private static final Set<String> LOCAL_PUBLIC_ROUTES = Set.of("/", "/health", "/cms/console/bootstrap", "/error");
+    private static final Set<String> PUBLIC_ROUTES = Set.of("/", "/health", "/error", "/cms/console/mode");
     private static final Set<String> LOCAL_MAINTENANCE_ROUTES = Set.of("/open/endless/ad/resource/archive",
             "/open/adsense/data/list", "/open/ad/resource/do/last-day", "/healthX");
     private static final Set<String> CONSOLE_ADMIN_ACTIONS = Set.of(
@@ -51,6 +52,8 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     @Autowired
     UserMapper userMapper;
+    @Autowired(required = false)
+    SessionTokenService sessionTokens;
 
     @Value("${afs.local-workspace:false}")
     private boolean localWorkspace;
@@ -63,19 +66,37 @@ public class AuthInterceptor implements HandlerInterceptor {
         HandlerMethod handlerMethod = (HandlerMethod) object;
         Method method = handlerMethod.getMethod();
         boolean console = "1".equals(httpServletRequest.getHeader(CONSOLE_HEADER));
-        String path = httpServletRequest.getRequestURI().substring(httpServletRequest.getContextPath().length());
-        if (!console && LOCAL_PUBLIC_ROUTES.contains(path)) {
+        String path = normalizedPath(httpServletRequest);
+        if (!console && PUBLIC_ROUTES.contains(path)) {
             return true;
         }
-        if (method.isAnnotationPresent(NoAuth.class) && !console && (!localWorkspace || LOCAL_PUBLIC_ROUTES.contains(path))) {
+        if ("POST".equalsIgnoreCase(httpServletRequest.getMethod()) && "/cms/user/login".equals(path)) {
             return true;
         }
-        User user = userMapper.get(httpServletRequest.getHeader(Consts.HeaderUserName));
-        if (user != null && (!localWorkspace || user.status == User.StatusValid)
-                && verifyAdminAuth(httpServletRequest, user.password)) {
-            boolean rootRequired = method.isAnnotationPresent(RootAuth.class)
-                    || (localWorkspace && LOCAL_MAINTENANCE_ROUTES.contains(path))
-                    || CONSOLE_ADMIN_ACTIONS.contains(path);
+        // CMS routes are authenticated by default. @NoAuth is never allowed to bypass /cms/**;
+        // only explicitly public non-CMS routes (for example /open/** with their own token) may opt out.
+        if (method.isAnnotationPresent(NoAuth.class) && !console && !isCmsPath(path)) {
+            return true;
+        }
+        boolean rootRequired = method.isAnnotationPresent(RootAuth.class)
+                || (localWorkspace && LOCAL_MAINTENANCE_ROUTES.contains(path))
+                || CONSOLE_ADMIN_ACTIONS.contains(path);
+        String userName = httpServletRequest.getHeader(Consts.HeaderUserName);
+        User user = userMapper.get(userName);
+        String sessionToken = httpServletRequest.getHeader(SessionTokenService.HEADER_SESSION);
+        boolean sessionAuth = StringUtils.isNotBlank(sessionToken);
+        boolean authenticated = false;
+        if (user != null && (!localWorkspace || user.status == User.StatusValid)) {
+            if (sessionAuth) {
+                authenticated = sessionTokens != null && sessionTokens.validFor(sessionToken, userName)
+                        && verifyAdminAuth(httpServletRequest, sessionToken, false);
+            } else if (localWorkspace) {
+                // CLI/QA compatibility is restricted to loopback local-cms. External deployments
+                // must exchange a password for a short-lived session token.
+                authenticated = verifyAdminAuth(httpServletRequest, user.password, true);
+            }
+        }
+        if (authenticated && user != null) {
             if (rootRequired && user.root != User.RootUser) {
                 onFailureLogin(httpServletResponse, "权限不够", console ? 403 : 403);
                 return false;
@@ -90,6 +111,16 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
     }
 
+    private static String normalizedPath(HttpServletRequest request) {
+        String path = request.getRequestURI().substring(request.getContextPath().length());
+        int parameterStart = path.indexOf(';');
+        return parameterStart >= 0 ? path.substring(0, parameterStart) : path;
+    }
+
+    private static boolean isCmsPath(String path) {
+        return path.equals("/cms") || path.startsWith("/cms/");
+    }
+
     @Override
     public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception exception) {
         KiwiContext.clear();
@@ -102,7 +133,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         response.getWriter().write(result);
     }
 
-    public boolean verifyAdminAuth(HttpServletRequest request, String salt) {
+    private boolean verifyAdminAuth(HttpServletRequest request, String salt, boolean allowLocalFallback) {
         String timestamp = request.getHeader(Consts.HeaderTimestamp);
         String nonce = request.getHeader(Consts.HeaderNonce);
         String sigClient = request.getHeader(Consts.HeaderSignature);
@@ -119,7 +150,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         if (Math.abs(now - _t) > SIGNATURE_WINDOW_MS) {
             return false;
         }
-        if (!verifyBodyHash(request)) {
+        if (!verifyBodyHash(request, salt, allowLocalFallback)) {
             return false;
         }
 
@@ -139,14 +170,15 @@ public class AuthInterceptor implements HandlerInterceptor {
         if (StringUtils.isNotBlank(sigV2)) {
             // New clients: HMAC-SHA256 over the same canonical string, keyed by the account secret.
             accepted = hmacMatches(signatureSource, salt, sigV2);
-            if (!accepted && localWorkspace && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
+            if (!accepted && allowLocalFallback && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
                 accepted = hmacMatches(signatureSource.replace(salt + "&", localKey() + "&"), localKey(), sigV2);
             }
         } else {
+            if (!allowLocalFallback) return false;
             String sigServer = Coder.from(signatureSource).md5().asHexLower();
             // 本地 CMS 的密钥文件是唯一凭据来源；兼容已有 H2 库中残留的旧密码。
             accepted = constantTimeEquals(sigServer, sigClient);
-            if (!accepted && localWorkspace && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
+            if (!accepted && allowLocalFallback && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
                 try {
                     String localKey = localKey();
                     String fallbackSource = signatureSource.replace(salt + "&", localKey + "&");
@@ -179,11 +211,15 @@ public class AuthInterceptor implements HandlerInterceptor {
     }
 
     private static boolean hmacMatches(String source, String key, String claimed) {
+        return hmacMatches(source.getBytes(StandardCharsets.UTF_8), key, claimed);
+    }
+
+    private static boolean hmacMatches(byte[] source, String key, String claimed) {
         if (key == null || key.isEmpty() || claimed == null || claimed.isBlank()) return false;
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] digest = mac.doFinal(source.getBytes(StandardCharsets.UTF_8));
+            byte[] digest = mac.doFinal(source);
             StringBuilder hex = new StringBuilder(digest.length * 2);
             for (byte value : digest) hex.append(String.format("%02x", value));
             return constantTimeEquals(hex.toString(), claimed.strip());
@@ -205,8 +241,8 @@ public class AuthInterceptor implements HandlerInterceptor {
         return sb.append(salt).append('&').toString();
     }
 
-    /** JSON mutations must carry the MD5 of the exact request body; GET/multipart bodies are exempt. */
-    private boolean verifyBodyHash(HttpServletRequest request) {
+    /** JSON mutations must carry an HMAC-SHA256 of the exact body; legacy MD5 is local-only. */
+    private boolean verifyBodyHash(HttpServletRequest request, String salt, boolean allowLocalFallback) {
         String contentType = request.getContentType();
         boolean json = contentType != null && contentType.toLowerCase().startsWith("application/json");
         if (!json) return true;
@@ -214,17 +250,30 @@ public class AuthInterceptor implements HandlerInterceptor {
         if (!("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method) || "DELETE".equals(method))) {
             return true;
         }
-        String claimed = request.getHeader(BODY_HASH_HEADER);
-        if (StringUtils.isBlank(claimed)) {
-            log.warn("Missing {} for {} {}", BODY_HASH_HEADER, method, request.getRequestURI());
-            return false;
-        }
         if (!(request instanceof CachedBodyRequest cached)) {
             log.warn("JSON body was not cached for {}", request.getRequestURI());
             return false;
         }
-        String actual = Coder.from(cached.getBody()).md5().asHexLower();
-        return actual.equalsIgnoreCase(claimed);
+        byte[] body = cached.getBody();
+        String claimedV2 = request.getHeader(Consts.HeaderBodySignatureV2);
+        if (StringUtils.isNotBlank(claimedV2)) {
+            boolean accepted = hmacMatches(body, salt, claimedV2);
+            if (!accepted && allowLocalFallback && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
+                accepted = hmacMatches(body, localKey(), claimedV2);
+            }
+            return accepted;
+        }
+        if (!allowLocalFallback) {
+            log.warn("Missing {} for {} {}", Consts.HeaderBodySignatureV2, method, request.getRequestURI());
+            return false;
+        }
+        String claimedMd5 = request.getHeader(BODY_HASH_HEADER);
+        if (StringUtils.isBlank(claimedMd5)) {
+            log.warn("Missing {} for {} {}", BODY_HASH_HEADER, method, request.getRequestURI());
+            return false;
+        }
+        String actual = Coder.from(body).md5().asHexLower();
+        return constantTimeEquals(actual, claimedMd5);
     }
 
     private boolean acceptNonce(String nonce, long now) {

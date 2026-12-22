@@ -2,7 +2,7 @@ package com.afs.utils;
 
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
-import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
@@ -92,11 +92,10 @@ public class Coder {
 
     public Coder aesEncrypt(byte[] key, byte[] iv) {
         try {
-            byte[] keyBytes = Arrays.copyOf(key, 16);
-            byte[] ivBytes = Arrays.copyOf(iv, 16);
-            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
-            SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
-            IvParameterSpec ivSpec = new IvParameterSpec(ivBytes);
+            validateAesParameters(key, iv);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            SecretKeySpec keySpec = new SecretKeySpec(key, "AES");
+            GCMParameterSpec ivSpec = new GCMParameterSpec(128, iv);
             cipher.init(Cipher.ENCRYPT_MODE, keySpec, ivSpec);
             data = cipher.doFinal(data);
             return this;
@@ -111,11 +110,10 @@ public class Coder {
 
     public Coder aesDecrypt(byte[] key, byte[] iv) {
         try {
-            byte[] keyBytes = Arrays.copyOf(key, 16);
-            byte[] ivBytes = Arrays.copyOf(iv, 16);
-            Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
-            SecretKeySpec keySpec = new SecretKeySpec(keyBytes, "AES");
-            IvParameterSpec ivSpec = new IvParameterSpec(ivBytes);
+            validateAesParameters(key, iv);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            SecretKeySpec keySpec = new SecretKeySpec(key, "AES");
+            GCMParameterSpec ivSpec = new GCMParameterSpec(128, iv);
             cipher.init(Cipher.DECRYPT_MODE, keySpec, ivSpec);
             data = cipher.doFinal(data);
             return this;
@@ -271,14 +269,17 @@ public class Coder {
     }
 
     public static String aesIv() {
-        return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        return randomAscii(12);
     }
 
     public static String aesKey() {
-        return aesIv();
+        return randomAscii(16);
     }
 
     public static String[] rsaKeyBase64(int bits) {
+        if (bits < 2048) {
+            throw new IllegalArgumentException("RSA key size must be at least 2048 bits");
+        }
         try {
             KeyPairGenerator keyPairGenerator = KeyPairGenerator.getInstance("RSA");
             keyPairGenerator.initialize(bits, new SecureRandom());
@@ -296,7 +297,24 @@ public class Coder {
     }
 
     public static String[] rsaKeyBase64() {
-        return rsaKeyBase64(1024);
+        return rsaKeyBase64(2048);
+    }
+
+    private static void validateAesParameters(byte[] key, byte[] iv) {
+        if (key == null || !(key.length == 16 || key.length == 24 || key.length == 32)) {
+            throw new IllegalArgumentException("AES key must be 16, 24, or 32 bytes");
+        }
+        if (iv == null || iv.length != 12) {
+            throw new IllegalArgumentException("AES-GCM IV must be 12 bytes");
+        }
+    }
+
+    private static String randomAscii(int length) {
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        SecureRandom random = new SecureRandom();
+        StringBuilder value = new StringBuilder(length);
+        for (int i = 0; i < length; i++) value.append(alphabet.charAt(random.nextInt(alphabet.length())));
+        return value.toString();
     }
 }
 

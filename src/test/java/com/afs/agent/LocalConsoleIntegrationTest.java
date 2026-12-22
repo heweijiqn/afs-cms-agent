@@ -181,9 +181,10 @@ class LocalConsoleIntegrationTest {
         throw new AssertionError("analysis never finished for " + path + ": " + run);
     }
 
-    /** Swagger 文档与接口统计必须免签名可读，且统计口径与文档一致。 */
+    /** Swagger 文档在回环开发模式可读，接口统计必须由管理员签名访问。 */
     @Test
-    void openApiDocsAndStatsAreReadableWithoutSignature() throws Exception {
+    void localDocsStayReadableAndStatsRequireRootSignature() throws Exception {
+        insertTestAdmin();
         var entry = cms.perform(get("/swagger-ui.html")).andExpect(status().isFound())
                 .andReturn().getResponse();
         assertThat(entry.getHeader("Location")).isEqualTo("/swagger-ui/index.html");
@@ -218,8 +219,8 @@ class LocalConsoleIntegrationTest {
                 .contains("http://127.0.0.1:9901/openapi/stats");
         assertThat(specification.path("security")).isNotEmpty();
 
-        var stats = json.readTree(cms.perform(get("/openapi/stats")).andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsByteArray());
+        cms.perform(get("/openapi/stats")).andExpect(status().isUnauthorized());
+        var stats = call(get("/openapi/stats"), "GET", "/openapi/stats", null, 200);
         assertThat(stats.path("code").asInt()).isZero();
         int total = stats.at("/data/totalOperations").asInt();
         assertThat(total).isGreaterThan(0);
@@ -231,12 +232,91 @@ class LocalConsoleIntegrationTest {
         assertThat(stats.at("/data/byGroup").size()).isGreaterThan(0);
         assertThat(stats.at("/data/endpoints").isMissingNode()).isTrue();
 
-        var detailed = json.readTree(cms.perform(get("/openapi/stats").param("detail", "true"))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        var detailed = call(get("/openapi/stats?detail=true"), "GET",
+                "/openapi/stats?detail=true", null, 200);
         assertThat(detailed.at("/data/endpoints").size()).isEqualTo(total);
         assertThat(detailed.at("/data/endpoints/0/method").asText()).isNotEmpty();
         // 文档自身的端点不应计入业务接口。
         assertThat(detailed.at("/data/byGroup/v3").isMissingNode()).isTrue();
+    }
+
+    @Test
+    void publicArticleEndpointsOnlyExposePublishedVisibleContent() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String published = "qa-published-" + suffix;
+        String hiddenVisibility = "qa-hidden-visibility-" + suffix;
+        String hiddenState = "qa-hidden-state-" + suffix;
+        String deleted = "qa-deleted-" + suffix;
+        insertArticle(published, "published-body", "PASS", 1, 1);
+        insertArticle(hiddenVisibility, "secret-visibility", "PASS", 0, 1);
+        insertArticle(hiddenState, "secret-state", "AUDITING", 1, 1);
+        insertArticle(deleted, "secret-deleted", "PASS", 1, 0);
+
+        for (String endpoint : java.util.List.of(
+                "/api/bestreply/article/detail", "/api/infozone/article/detail",
+                "/api/valibooks/article/detail", "/api/bestreply/feed/article/detail",
+                "/api/infozone/feed/article/detail", "/api/valibooks/feed/article/detail")) {
+            var visible = json.readTree(cms.perform(get(endpoint).param("articleId", published))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+            assertThat(visible.path("code").asInt()).isZero();
+            assertThat(visible.at("/data/textList").asText()).contains("published-body");
+            for (String hidden : java.util.List.of(hiddenVisibility, hiddenState, deleted)) {
+                var response = json.readTree(cms.perform(get(endpoint).param("articleId", hidden))
+                        .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+                assertThat(response.path("code").asInt()).isEqualTo(-1);
+                assertThat(response.at("/data/articleId").isMissingNode()).isTrue();
+            }
+        }
+
+        var publicArticle = json.readTree(cms.perform(get("/api/article/detail")
+                        .header("Current-Site", "qa-site").param("articleId", published))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        assertThat(publicArticle.at("/data/websiteShow").asBoolean()).isTrue();
+        for (String hidden : java.util.List.of(hiddenVisibility, hiddenState, deleted)) {
+            var response = json.readTree(cms.perform(get("/api/article/detail")
+                            .header("Current-Site", "qa-site").param("articleId", hidden))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+            assertThat(response.at("/data/websiteShow").asBoolean()).isFalse();
+            assertThat(response.at("/data/textList").isMissingNode()).isTrue();
+        }
+    }
+
+    @Test
+    void chatSessionsAreScopedToTheAuthenticatedActor() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String userA = "qa-chat-a-" + suffix;
+        String userB = "qa-chat-b-" + suffix;
+        String secretA = "secret-a-" + suffix + "-long";
+        String secretB = "secret-b-" + suffix + "-long";
+        db.update("MERGE INTO `user` (name, password, root, status) KEY(name) VALUES (?, ?, 0, 1)", userA, secretA);
+        db.update("MERGE INTO `user` (name, password, root, status) KEY(name) VALUES (?, ?, 0, 1)", userB, secretB);
+
+        String createPath = "/cms/agent/chat/sessions";
+        var created = callAs(post(createPath), "POST", createPath, Map.of("title", "private-session"),
+                201, userA, secretA);
+        String sessionId = created.at("/data/session/id").asText();
+        assertThat(sessionId).isNotBlank();
+
+        callAs(get("/cms/agent/chat/sessions/" + sessionId), "GET",
+                "/cms/agent/chat/sessions/" + sessionId, null, 404, userB, secretB);
+        callAs(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .delete("/cms/agent/chat/sessions/" + sessionId), "DELETE",
+                "/cms/agent/chat/sessions/" + sessionId, null, 404, userB, secretB);
+
+        var otherList = callAs(get("/cms/agent/chat/sessions"), "GET",
+                "/cms/agent/chat/sessions", null, 200, userB, secretB);
+        assertThat(otherList.toString()).doesNotContain(sessionId);
+        var ownList = callAs(get("/cms/agent/chat/sessions"), "GET",
+                "/cms/agent/chat/sessions", null, 200, userA, secretA);
+        assertThat(ownList.toString()).contains(sessionId);
+    }
+
+    private void insertArticle(String articleId, String body, String state, int insideShow, int status) {
+        db.update("""
+                MERGE INTO article_info (article_id, title, text_list, category, first_part, lang,
+                    state, other_info, inside_show, status, site)
+                KEY(article_id) VALUES (?, ?, ?, 'qa', ?, 'en', ?, '{}', ?, ?, 'qa-site')
+                """, articleId, "Title " + articleId, body, body, state, insideShow, status);
     }
 
     private void insertTestAdmin() {
@@ -280,8 +360,13 @@ class LocalConsoleIntegrationTest {
     }
 
     private JsonNode call(MockHttpServletRequestBuilder request, String method, String path, Object body, int statusCode) throws Exception {
+        return callAs(request, method, path, body, statusCode, "local-admin", SIGNING_KEY);
+    }
+
+    private JsonNode callAs(MockHttpServletRequestBuilder request, String method, String path, Object body,
+                            int statusCode, String userName, String signingKey) throws Exception {
         byte[] payload = body == null ? null : json.writeValueAsBytes(body);
-        var headers = new TreeMap<>(Map.of("admin-console", "1", "admin-name", "local-admin",
+        var headers = new TreeMap<>(Map.of("admin-console", "1", "admin-name", userName,
                 "admin-nonce", UUID.randomUUID().toString(), "admin-timestamp", Long.toString(System.currentTimeMillis())));
         if (payload != null) headers.put("admin-body-md5", Coder.from(payload).md5().asHexLower());
         var signed = new StringBuilder(path).append("&").append(method).append("&");
@@ -289,7 +374,7 @@ class LocalConsoleIntegrationTest {
             request.header(name, value);
             signed.append(name).append("=").append(value).append("&");
         });
-        request.header("admin-signature", Coder.from(signed.append(SIGNING_KEY).append("&").toString()).md5().asHexLower());
+        request.header("admin-signature", Coder.from(signed.append(signingKey).append("&").toString()).md5().asHexLower());
         if (payload != null) request.contentType("application/json").content(payload);
         return json.readTree(cms.perform(request).andExpect(status().is(statusCode)).andReturn().getResponse().getContentAsByteArray());
     }

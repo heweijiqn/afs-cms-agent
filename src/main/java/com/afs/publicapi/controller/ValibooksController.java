@@ -11,6 +11,7 @@ import com.afs.publicapi.utils.AppUtils;
 import com.afs.publicapi.utils.DateUtils;
 import com.afs.publicapi.utils.JsonUtils;
 import com.afs.publicapi.utils.ResponseUtils;
+import com.afs.utils.LogSanitizer;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
@@ -80,9 +81,9 @@ public class ValibooksController {
         ConfigItem configItem = configMapper.getConfig(site, "homeCategoryContentList");
         if (configItem == null) return ResponseUtils.result(List.of());
         Map<String, Object> map = JsonUtils.toMap(configItem.getValue());
-        log.debug("getCategoryList map={}", map);
+        log.debug("getCategoryList keys={}", map == null ? 0 : map.size());
         List<String> list = (List<String>) map.get(category);
-        log.debug("getCategoryList list={}", list);
+        log.debug("getCategoryList count={}", list == null ? 0 : list.size());
 
         if (CollectionUtils.isEmpty(list)) return ResponseUtils.result(List.of());
         List<ArticleInfo> articleInfoList = articleInfoMapper.getListByArticleId(list);
@@ -93,7 +94,8 @@ public class ValibooksController {
     @NoAuth
     @GetMapping("/related/article/list")
     public ResponseUtils.Result getCategoryArticleList(@RequestHeader(value = "Current-Site") String site, @RequestParam String articleId) {
-        ArticleInfo articleInfo = articleInfoMapper.getByArticleId(articleId);
+        String safeArticleId = AppUtils.getArticleIdFixed(articleId);
+        ArticleInfo articleInfo = articleInfoMapper.getPublicByArticleId(safeArticleId);
         if (articleInfo == null || articleInfo.getCategory() == null) return ResponseUtils.result(List.of());
         List<ArticleInfo> articleInfoList = articleInfoMapper.getByCategoryAndInsideShow(site, getCategoryPre(articleInfo.getCategory()), ArticleInfoMapper.INSIDE_SHOW, ArticleInfo.PASS);
         if (CollectionUtils.isEmpty(articleInfoList)) {
@@ -156,11 +158,10 @@ public class ValibooksController {
     @NoAuth
     @GetMapping("/article/detail")
     public ResponseUtils.Result getArticleDetail(@RequestParam String articleId) {
-        log.info("getArticleDetail articleId={}", articleId);
+        String safeArticleId = AppUtils.getArticleIdFixed(articleId);
+        log.info("getArticleDetail articleId={}", safeArticleId);
 
-        articleId = AppUtils.getArticleIdFixed(articleId);
-
-        ArticleInfo articleInfo = articleInfoMapper.getByArticleId(articleId);
+        ArticleInfo articleInfo = articleInfoMapper.getPublicByArticleId(safeArticleId);
 
         if (articleInfo == null) return ResponseUtils.error(-1, "Article not found");
         ArticleInfoVO articleInfoVO = toArticleInfoVOForDetail(articleInfo);
@@ -196,7 +197,8 @@ public class ValibooksController {
     public ResponseUtils.Result getFeedList(@RequestHeader(value = "Current-Site") String site) {
         ConfigItem configItem = configMapper.getConfig(site, "feedList");
         if (configItem == null) return ResponseUtils.result(List.of());
-        log.info("getFeedList site={}, value={}", site, configItem.getValue());
+        log.info("getFeedList site={}, valueLength={}", LogSanitizer.sanitize(site, 64),
+                configItem.getValue() == null ? 0 : configItem.getValue().length());
         List<String> list = JsonUtils.toList(configItem.getValue(), String.class);
         if (CollectionUtils.isEmpty(list)) return ResponseUtils.result(List.of());
         List<ArticleInfo> articleInfoList = articleInfoMapper.getListByArticleId(list);
@@ -207,8 +209,9 @@ public class ValibooksController {
     @NoAuth
     @GetMapping("/feed/article/detail")
     public ResponseUtils.Result getFeedArticleDetail(@RequestParam String articleId) {
-        log.debug("getArticleDetail articleId={}", articleId);
-        ArticleInfo articleInfo = articleInfoMapper.getByArticleId(articleId);
+        String safeArticleId = AppUtils.getArticleIdFixed(articleId);
+        log.debug("getArticleDetail articleId={}", safeArticleId);
+        ArticleInfo articleInfo = articleInfoMapper.getPublicByArticleId(safeArticleId);
         if (articleInfo == null) return ResponseUtils.error(-1, "Article not found");
         ArticleInfoVO articleInfoVO = toArticleInfoVOForDetail(articleInfo);
         return ResponseUtils.result(articleInfoVO);

@@ -56,7 +56,7 @@ export const App: React.FC = () => {
 
   const initialize = useCallback(async () => {
     try {
-      const boot = (await request("/cms/console/bootstrap", { anonymous: true })) as BootstrapContext;
+      let boot = (await request("/cms/console/mode", { anonymous: true })) as BootstrapContext;
       if (!boot.mode || !["simulation", "cms"].includes(boot.mode)) {
         throw new Error("无法识别 CMS 运行模式");
       }
@@ -74,10 +74,15 @@ export const App: React.FC = () => {
           if (boot.mode !== "simulation" && verified) {
             restoredAccount = verified as UserAccount;
           }
+          boot = { ...boot, ...(await request("/cms/console/bootstrap")) as BootstrapContext };
         } catch {
           setCredentials("", "", false);
           isAuth = false;
         }
+      }
+      if (boot.mode === "simulation" && !boot.requireStaffLogin) {
+        boot = { ...boot, ...(await request("/cms/console/bootstrap", { anonymous: true })) as BootstrapContext };
+        isAuth = true;
       }
 
       const archiveData = await loadArchive(boot, isAuth);
@@ -100,8 +105,14 @@ export const App: React.FC = () => {
       setAuthenticated(true);
       setCurrentUser(accountName());
       if (context) {
-        const archiveData = await loadArchive(context, true);
-        setContext(prev => (prev ? { ...prev, account: user, archiveData } : prev));
+        let fullContext = { ...context, account: user };
+        try {
+          fullContext = { ...fullContext, ...(await request("/cms/console/bootstrap")) as BootstrapContext };
+        } catch {
+          // The authenticated workspace still opens even if optional demo data fails to load.
+        }
+        const archiveData = await loadArchive(fullContext, true);
+        setContext(prev => (prev ? { ...prev, ...fullContext, account: user, archiveData } : prev));
       }
     },
     [context, loadArchive]

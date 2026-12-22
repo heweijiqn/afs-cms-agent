@@ -8,6 +8,7 @@ import com.afs.publicapi.dao.model.IpInfo;
 import com.afs.publicapi.dao.model.ReportData;
 import com.afs.publicapi.utils.DateUtils;
 import com.afs.publicapi.utils.ResponseUtils;
+import com.afs.utils.LogSanitizer;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,7 +40,7 @@ public class ClientInfoController {
     @NoAuth
     @PostMapping("/ip/report")
     public ResponseUtils.Result add(@RequestHeader(value = "Current-Site") String site, @RequestBody @Valid AddBody body) {
-        log.info("add fd site={}", site);
+        log.info("add ip site={}", LogSanitizer.sanitize(site, 64));
         IpInfo info = toClientInfo(body, site);
         int n = ipInfoMapper.add(info);
         if (n > 0) {

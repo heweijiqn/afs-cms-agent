@@ -1,6 +1,7 @@
 package com.afs.controller;
 
 import com.afs.controller.filter.NoAuth;
+import com.afs.controller.filter.RootAuth;
 import com.afs.dao.AdAccountInfoMapper;
 import com.afs.dao.UserMapper;
 import com.afs.dao.model.AdAccountInfo;
@@ -45,7 +46,7 @@ public class AdAccountController {
         public Integer pageIndex;
     }
 
-//    @NoAuth
+    @RootAuth
     @PostMapping("/list")
     public ResponseUtils.Result getList(@RequestBody @Valid AdInfoRequest request) {
         Page page = new Page();
@@ -85,13 +86,18 @@ public class AdAccountController {
         adResourceVO.setUserName(e.getUserName());
         adResourceVO.setPartner(e.getPartner());
         adResourceVO.setAdPlatform(e.getAdPlatform());
-        if (e.getAdPlatform().equals("Taboola")) {
-            adResourceVO.setClientId(JsonUtils.getInfoFromJson("clientId", e.getInfo()));
-            adResourceVO.setClientSecret(JsonUtils.getInfoFromJson("clientSecret", e.getInfo()));
+        if ("Taboola".equalsIgnoreCase(e.getAdPlatform())) {
+            adResourceVO.setClientId(maskCredential(JsonUtils.getInfoFromJson("clientId", e.getInfo())));
+            adResourceVO.setClientSecret(maskCredential(JsonUtils.getInfoFromJson("clientSecret", e.getInfo())));
         }
         adResourceVO.setCtime(e.getCtime());
         adResourceVO.setUtime(e.getUtime());
         return adResourceVO;
+    }
+
+    private static String maskCredential(String value) {
+        if (StringUtils.isBlank(value)) return "";
+        return value.length() <= 4 ? "****" : "****" + value.substring(value.length() - 4);
     }
 
     @Data
