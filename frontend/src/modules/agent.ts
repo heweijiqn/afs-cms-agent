@@ -384,7 +384,7 @@ export async function agent(target, context, isCurrent, openLogin) {
   const simulated = context.mode === "simulation" || context.localCms;
   const canCreate = !context.requireStaffLogin || accountName() === "operator";
   const headActions = simulated && canCreate
-    ? (context.localCms ? "" : '<button class="button secondary" id="sample-analysis" type="button">选择示例</button>')
+    ? (context.localCms ? "" : '<button class="button secondary" id="sample-analysis" type="button">快速选择</button>')
       + '<button class="button" id="new-analysis" type="button">+ 新建分析</button>' : "";
 
   target.innerHTML = pageHead("智能体工作台", "投放诊断、异常巡检、智能副驾驶与预算审批。", headActions);
@@ -1090,7 +1090,7 @@ export async function agent(target, context, isCurrent, openLogin) {
             )}
           </div>
           <div>
-            <h4 class="sub-heading">A/B 测试启停管理</h4>
+            <h4 class="sub-heading">A/B 实验启停管理</h4>
             ${table(
               ["实验编号", "建议动作", "决策依据"],
               (o.abTestActions || []).map(t => [
@@ -1805,7 +1805,7 @@ export async function agent(target, context, isCurrent, openLogin) {
   if (canCreate && !context.localCms) $("#sample-analysis", target).onclick = event => busy(event.currentTarget, async () => {
     const scenarios = await requestList(`${runsBase}/scenarios`);
     if (!current()) return;
-    const content = dialog("新建场景分析", `<p class="sub">选择合成报表场景，然后运行分析。</p>
+    const content = dialog("新建场景分析", `<p class="sub">选择报表场景，然后运行分析。</p>
       <form><label>投放场景<select name="scenario" required>${scenarios.map(scenario => `<option value="${e(scenario.id)}">${e(scenarioTitles[scenario.id] || scenario.id)} · ${e(scenario.campaignId)}</option>`).join("")}</select></label>
       <div id="create-error"></div><div class="form-actions"><button class="button" type="submit">开始分析</button></div></form>`);
     $("form", content).onsubmit = formEvent => {

@@ -41,8 +41,17 @@ New-Item -ItemType Directory -Force -Path $snap | Out-Null
 Copy-Item $h2Source (Join-Path $snap "cms.mv.db") -Force
 
 $repo = "D:\m2repo"
-$h2 = Get-ChildItem "$repo\com\h2database\h2\2.1.212\h2-*.jar" -ErrorAction SilentlyContinue |
+# H2 file format follows the H2 version in pom.xml; pick the matching driver so the copy opens.
+$h2Version = "2.2.220"
+$pom = Get-Content -Encoding UTF8 (Join-Path $root "pom.xml") -Raw
+if ($pom -match '(?s)<artifactId>h2</artifactId>\s*<version>([^<]+)</version>') { $h2Version = $Matches[1] }
+$h2 = Get-ChildItem "$repo\com\h2database\h2\$h2Version\h2-*.jar" -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -notmatch "sources" } | Select-Object -First 1
+if (-not $h2) {
+    $h2 = Get-ChildItem "$repo\com\h2database\h2" -Recurse -Filter "h2-*.jar" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch "sources" } | Sort-Object FullName -Descending | Select-Object -First 1
+}
+if (-not $h2) { throw "H2 driver jar not found under $repo" }
 $mysql = Get-ChildItem "$repo\mysql\mysql-connector-java\*\mysql-connector-java-*.jar" |
     Where-Object { $_.Name -notmatch "sources" } | Select-Object -Last 1
 $javaHome = $env:JAVA_HOME

@@ -420,6 +420,7 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
                 rs.getString("state"), rs.getTimestamp("ctime"), true), PlatformEconomics.PARTNER);
         int pruned = 0;
         for (CampaignRow row : existing) {
+            if (row.sequence() >= PlatformEconomics.BASE_SEQUENCE) continue; // daily additions
             int siteIndex = row.sequence() / PlatformEconomics.SLOTS_PER_SITE;
             if (siteIndex < 0 || siteIndex >= PlatformEconomics.SITE_COUNT) continue;
             int slot = row.sequence() % PlatformEconomics.SLOTS_PER_SITE;
@@ -848,6 +849,221 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
         }
     }
 
+    // ------------------------------------------------------------------ daily additions
+
+    /** Result of adding a standalone editorial article (no ad campaign attached). */
+    record DailyArticle(int siteIndex, String site, String articleId, String categorySlug) {}
+
+    /** Next free campaign number inside a publisher account (21, 22, ... after the initial 01..20). */
+    int nextCampaignOrdinal(int siteIndex) {
+        int max = 20;
+        List<String> names = db.query("""
+                SELECT campaign FROM ad_resource WHERE partner = ? AND article_id LIKE 'afs-article-%'
+                """, (rs, index) -> rs.getString(1), PlatformEconomics.PARTNER);
+        for (String name : names) {
+            if (name == null) continue;
+            int at = name.lastIndexOf('_');
+            if (at < 0 || at == name.length() - 1) continue;
+            try {
+                max = Math.max(max, Integer.parseInt(name.substring(at + 1)));
+            } catch (NumberFormatException ignored) {
+                // non-numeric suffix; ignore
+            }
+        }
+        return max + 1;
+    }
+
+    private String newCampaignName(int siteIndex, int slot) {
+        int ordinal = nextCampaignOrdinal(siteIndex);
+        String name = PlatformEconomics.campaignNameForOrdinal(siteIndex, slot, ordinal);
+        while (db.queryForObject("SELECT COUNT(*) FROM ad_resource WHERE campaign = ?", Integer.class, name) > 0) {
+            ordinal++;
+            name = PlatformEconomics.campaignNameForOrdinal(siteIndex, slot, ordinal);
+        }
+        return name;
+    }
+
+    private String uniqueArticleTitle(String title) {
+        String candidate = title;
+        int edition = 2026;
+        while (db.queryForObject("SELECT COUNT(*) FROM article_info WHERE title = ?", Integer.class, candidate) > 0) {
+            edition++;
+            candidate = title + " — " + edition + " Update";
+        }
+        return candidate;
+    }
+
+    private String otherInfoJson(int siteIndex, int slot, int sequence, String operator,
+                                 String countryCode, String verticalSlug, String angle) throws Exception {
+        return json.writeValueAsString(Map.of(
+                "author", operator, "views", 320 + (sequence * 137) % 5_800,
+                "vertical", verticalSlug, "country", countryCode,
+                "readingTimeMinutes", 5 + slot % 6, "editorialAngle", angle));
+    }
+
+    /**
+     * Adds one campaign launched on {@code launchDate} and delivers its daily rows through
+     * {@code today}. Deterministic for a given sequence, so MySQL and H2 add the same campaign.
+     */
+    String appendDailyCampaign(LocalDate launchDate, int sequence, LocalDate today) throws Exception {
+        int siteIndex = PlatformEconomics.siteIndexOfSequence(sequence);
+        int slot = PlatformEconomics.slotOfSequence(sequence);
+        if (siteIndex < 0 || siteIndex >= PlatformEconomics.SITE_COUNT) return null;
+        var vertical = PlatformEconomics.vertical(siteIndex);
+        var sub = PlatformEconomics.subtopic(siteIndex, slot);
+        var country = PlatformEconomics.countryForSiteSlot(siteIndex, slot);
+        var content = PlatformEconomics.contentFor(siteIndex, slot, sequence);
+        var account = PlatformEconomics.AD_ACCOUNTS.get(siteIndex);
+        String site = PlatformEconomics.siteCode(siteIndex);
+        String operator = PlatformEconomics.operatorForCampaign(siteIndex, slot);
+        String campaignId = PlatformEconomics.platformResourceId(siteIndex, sequence);
+        String articleId = "afs-article-%03d".formatted(sequence + 1);
+        String channelId = channelId(sequence);
+        String landingUrl = PlatformEconomics.landingPageUrl(siteIndex, slot, channelId, sequence);
+        String keyword = PlatformEconomics.articleKeyword(siteIndex, slot);
+        String campaignName = newCampaignName(siteIndex, slot);
+        String title = uniqueArticleTitle(content.title());
+        String ruleKey = PlatformEconomics.ruleKeyForCampaign(siteIndex, slot);
+        Long ruleId = ruleKey == null ? null : ruleId(ruleKey);
+        CampaignRow row = new CampaignRow(sequence, campaignId, articleId, channelId, campaignName,
+                null, null, null, null, null, false).withSlot(slot);
+        Timestamp launchAt = Timestamp.valueOf(launchDate.atTime(9 + slot % 8, (sequence * 5) % 60));
+        Timestamp now = Timestamp.valueOf(today.atTime(9, 30));
+        String otherInfo = otherInfoJson(siteIndex, slot, sequence, operator, country.code(),
+                vertical.categorySlug(), content.angle());
+
+        // editorial content
+        db.update("""
+                INSERT INTO article_info (article_id, title, terms, category, first_part, text_list, lang, state,
+                    site, partner, other_info, online, inside_show, status, ctime, utime)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'PASS', ?, ?, ?, 1, 1, 1, ?, ?)
+                """, articleId, title, keyword, vertical.categorySlug(), content.lead(),
+                json.writeValueAsString(content.paragraphs()), country.lang(), site,
+                PlatformEconomics.PARTNER, otherInfo, launchAt, now);
+        db.update("INSERT INTO crawl_content (fid, content, source, category) VALUES (?, ?, 'editorial', ?)",
+                "afs-crawl-%03d".formatted(sequence + 1), json.writeValueAsString(content.paragraphs()),
+                vertical.categorySlug());
+        for (LocalDate snapshot : monthlySnapshots(launchDate, today)) {
+            db.update("INSERT INTO keyword_report_data (pd, article_id, keyword) VALUES (?, ?, ?)",
+                    snapshot.toString(), articleId, keyword);
+            int base = 45 + (sequence * 29) % 380;
+            int drift = Math.floorMod(snapshot.getMonthValue() * 37 + sequence, 120);
+            db.update("INSERT INTO google_bigquery_keyword_data (pd, article_id, key_word, `count`) VALUES (?, ?, ?, ?)",
+                    snapshot.toString(), articleId, keyword, base + drift);
+        }
+
+        // creative, copy, account bindings
+        var creative = row.creative();
+        String materialId = row.materialId();
+        db.update("""
+                INSERT INTO ad_material (ad_material_id, name, user_name, country, lang, type, dimension, ratio,
+                    category, template, cover, url, size, duration, status, ctime, utime)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """, materialId, assetName(siteIndex, row), operator, country.code(), country.lang(),
+                creative.type(), creative.dimension(), creative.ratio(), vertical.categorySlug(),
+                creative.template(), PlatformEconomics.materialCover(siteIndex, materialId, creative),
+                PlatformEconomics.materialUrl(siteIndex, materialId, creative), creative.sizeBytes(),
+                creative.duration(), launchAt, now);
+        db.update("""
+                INSERT INTO ad_info (ad_id, app_id, name, ratio, type, on_off, status)
+                VALUES (?, ?, ?, 1.0, 1, 1, 1)
+                """, row.adId(), appId(siteIndex), title);
+        db.update("DELETE FROM adsense_channel WHERE pub_id = ? AND channel_id = ?", publisherId(siteIndex), channelId);
+        db.update("INSERT INTO adsense_channel (pub_id, channel_id, state, status) VALUES (?, ?, 'ONLINE', 1)",
+                publisherId(siteIndex), channelId);
+        String settings = json.writeValueAsString(Map.of(
+                "source", "platform-sync", "campaignId", campaignId, "currency", "USD"));
+        db.update("DELETE FROM local_api_setting WHERE kind = 'report' AND site = ? AND name = ?", site, channelId);
+        db.update("INSERT INTO local_api_setting (kind, site, name, setting_value) VALUES ('report', ?, ?, ?)",
+                site, channelId, settings);
+        db.update("INSERT INTO ad_text (name, ad_text) VALUES (?, ?)", campaignName,
+                json.writeValueAsString(content.adCopy()));
+
+        // daily performance from launch day through today
+        int days = (int) java.time.temporal.ChronoUnit.DAYS.between(launchDate, today) + 1;
+        List<PlatformEconomics.DailyRow> series = PlatformEconomics.generateDailySeries(
+                siteIndex, slot, launchDate, days, sequence);
+        var totals = PlatformEconomics.summarize(series);
+        row.totals(totals);
+        String platform = vertical.platform();
+        String platformState = "PLATFORM_ACTIVE";
+        ObjectNode info = platformInfo(siteIndex, row, campaignName, totals, "ACTIVE",
+                launchDate.atTime(8, 30).toString());
+        String desc = "%s %s %s 投放活动 · %s".formatted(
+                platform, country.code(), vertical.categoryLabel(),
+                WorkspaceWording.clean(sub.keyword()));
+        db.update("""
+                INSERT INTO ad_resource (ad_resource_id, article_id, channel_id, campaign, land_page_url, ad_platform,
+                    ad_desc, audit_msg, media_list, state, partner, status, ctime, utime, rule_id, ad_spend,
+                    gross_revenue, profit, roi, last_action_time, start_rule_time, ad_platform_info,
+                    ad_platform_state, country, keyword, ad_account, account_id, title, am)
+                VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, 'PASS', ?, 1, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?)
+                """, campaignId, articleId, channelId, campaignName, landingUrl,
+                json.writeValueAsString(List.of(platform)), desc,
+                json.writeValueAsString(List.of(materialId)), PlatformEconomics.PARTNER,
+                launchAt, now, ruleId, totals.adSpend().doubleValue(), totals.grossRevenue().doubleValue(),
+                totals.profit().doubleValue(), totals.roas(), info.toString(), platformState,
+                country.code(), keyword, account.accountId(), account.accountId(), title, operator);
+        insertDailyMetrics(siteIndex, row, series, platform, country.code(), campaignName, landingUrl);
+        if (ruleId != null) insertRuleLogs(siteIndex, row, campaignName, ruleKey, ruleId, series);
+        if ("TikTok".equals(platform)) {
+            String groupId = "afs-group-%03d".formatted(sequence + 1);
+            double budget = totals.suggestedDailyBudget().signum() > 0
+                    ? totals.suggestedDailyBudget().doubleValue() : 120.0;
+            db.update("""
+                    INSERT INTO tiktok_ad_group_info (ad_resource_id, channel_id, ad_group_id, ad_group_name,
+                        campaign_id, campaign_name, advertiser, ad_group_status, budget, conversion,
+                        gross_revenue, ad_spend, profit, roi)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'ENABLE', ?, ?, ?, ?, ?, ?)
+                    """, campaignId, channelId, groupId, campaignName + "_AG1", campaignId, campaignName,
+                    account.accountId(), budget, totals.adConversions(), totals.grossRevenue().doubleValue(),
+                    totals.adSpend().doubleValue(), totals.profit().doubleValue(), totals.roas());
+            db.update("INSERT INTO tiktok_pixel_info (pixel_id, pixel_code) VALUES (?, ?)",
+                    "afs-pixel-%03d".formatted(sequence + 1),
+                    "C%04d%04d".formatted(sequence % 10_000, (sequence * 37) % 10_000));
+        }
+        return campaignId;
+    }
+
+    /** Adds a standalone article (editorial content without an attached ad campaign). */
+    DailyArticle appendStandaloneArticle(LocalDate publishDate, int sequence, LocalDate today) throws Exception {
+        int siteIndex = PlatformEconomics.siteIndexOfSequence(sequence);
+        int slot = PlatformEconomics.slotOfSequence(sequence);
+        if (siteIndex < 0 || siteIndex >= PlatformEconomics.SITE_COUNT) return null;
+        var vertical = PlatformEconomics.vertical(siteIndex);
+        var sub = PlatformEconomics.subtopic(siteIndex, slot);
+        var country = PlatformEconomics.countryForSiteSlot(siteIndex, slot);
+        var content = PlatformEconomics.contentFor(siteIndex, slot, sequence);
+        String site = PlatformEconomics.siteCode(siteIndex);
+        String operator = PlatformEconomics.operatorForCampaign(siteIndex, slot);
+        String articleId = "afs-article-%03d".formatted(sequence + 1);
+        String keyword = PlatformEconomics.articleKeyword(siteIndex, slot);
+        String title = uniqueArticleTitle(content.title());
+        Timestamp publishAt = Timestamp.valueOf(publishDate.atTime(8 + slot % 9, (sequence * 7) % 60));
+        Timestamp now = Timestamp.valueOf(today.atTime(9, 30));
+        String otherInfo = otherInfoJson(siteIndex, slot, sequence, operator, country.code(),
+                vertical.categorySlug(), content.angle());
+        db.update("""
+                INSERT INTO article_info (article_id, title, terms, category, first_part, text_list, lang, state,
+                    site, partner, other_info, online, inside_show, status, ctime, utime)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'PASS', ?, ?, ?, 1, 1, 1, ?, ?)
+                """, articleId, title, keyword, vertical.categorySlug(), content.lead(),
+                json.writeValueAsString(content.paragraphs()), country.lang(), site,
+                PlatformEconomics.PARTNER, otherInfo, publishAt, now);
+        db.update("INSERT INTO crawl_content (fid, content, source, category) VALUES (?, ?, 'editorial', ?)",
+                "afs-crawl-%03d".formatted(sequence + 1), json.writeValueAsString(content.paragraphs()),
+                vertical.categorySlug());
+        for (LocalDate snapshot : monthlySnapshots(publishDate, today)) {
+            db.update("INSERT INTO keyword_report_data (pd, article_id, keyword) VALUES (?, ?, ?)",
+                    snapshot.toString(), articleId, keyword);
+            int base = 45 + (sequence * 29) % 380;
+            int drift = Math.floorMod(snapshot.getMonthValue() * 37 + sequence, 120);
+            db.update("INSERT INTO google_bigquery_keyword_data (pd, article_id, key_word, `count`) VALUES (?, ?, ?, ?)",
+                    snapshot.toString(), articleId, keyword, base + drift);
+        }
+        return new DailyArticle(siteIndex, site, articleId, slugify(sub.slug()));
+    }
+
     // ------------------------------------------------------------------ feedback & runs
 
     private void rebuildFeedback(LocalDate end) throws Exception {
@@ -1129,7 +1345,7 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
         info.put("localCampaignId", row.campaignId());
         info.put("platform", PlatformEconomics.vertical(siteIndex).platform());
         ObjectNode synced = json.createObjectNode();
-        synced.put("id", platformCampaignId(siteIndex, row.slot()));
+        synced.put("id", platformCampaignId(siteIndex, row.sequence()));
         synced.put("name", campaignName);
         synced.put("platform", PlatformEconomics.vertical(siteIndex).platform());
         synced.put("status", status);
@@ -1142,8 +1358,8 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
         return info;
     }
 
-    private String platformCampaignId(int siteIndex, int slot) {
-        int seq = siteIndex * PlatformEconomics.SLOTS_PER_SITE + slot;
+    private String platformCampaignId(int siteIndex, int sequence) {
+        int seq = sequence;
         return switch (PlatformEconomics.vertical(siteIndex).platform()) {
             case "Google" -> Long.toString(2_189_400_000L + seq * 137L);
             case "Taboola" -> Long.toString(4_612_800_000L + seq * 97L);
@@ -1251,13 +1467,13 @@ class RealisticWorkspaceExpansion implements ApplicationRunner {
         }
 
         PlatformEconomics.CreativeSpec creative() {
-            int siteIndex = sequence / PlatformEconomics.SLOTS_PER_SITE;
+            int siteIndex = PlatformEconomics.siteIndexOfSequence(sequence);
             return PlatformEconomics.creativeForCampaign(siteIndex, slot);
         }
 
         boolean active() {
-            int siteIndex = sequence / PlatformEconomics.SLOTS_PER_SITE;
-            return PlatformEconomics.isRunningActive(siteIndex, slot);
+            int siteIndex = PlatformEconomics.siteIndexOfSequence(sequence);
+            return sequence < PlatformEconomics.BASE_SEQUENCE && PlatformEconomics.isRunningActive(siteIndex, slot);
         }
     }
 }

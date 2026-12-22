@@ -218,7 +218,7 @@ final class PlatformExpansion {
                                 "Hotspot Rules That Break the Cheap Option"))),
 
                 v("blood-sugar", "Blood Sugar & Metabolic Health", "Facebook", 1.29, List.of(
-                        sub("CgmAccuracyTest", "cgm accuracy vs fingerstick test",
+                        sub("CgmAccuracy", "cgm accuracy vs fingerstick comparison",
                                 "CGMs vs. Fingersticks: 14-Day Accuracy Comparison",
                                 "We compared two continuous monitors against 90 fingerstick readings including post-meal peaks.",
                                 "We Compared 90 Fingersticks Against Two CGMs",
@@ -236,8 +236,8 @@ final class PlatformExpansion {
                                 "Two Weeks of Glucose Curves Across 3 Services",
                                 "Cost per Meal vs. Cooking the Same Menu",
                                 "Sodium and Fibre Reality Check"),
-                        sub("MetabolicBloodPanel", "metabolic blood panel test cost",
-                                "Metabolic Panels: What to Test, What It Costs, What It Means",
+                        sub("MetabolicBloodPanel", "metabolic blood panel cost",
+                                "Metabolic Panels: What to Check, What It Costs, What It Means",
                                 "We compared panel contents and pricing across self-pay and insurance paths.",
                                 "Self-Pay vs Insurance: Same Panel, $180 Gap",
                                 "Which Markers Actually Change Decisions",

@@ -11,7 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Order(400)
 class WorkspaceCampaignIds implements ApplicationRunner {
-    private static final String MIGRATION = "local-platform-format-campaign-ids-v4";
+    private static final String MIGRATION = "local-platform-format-campaign-ids-v5";
     private final JdbcTemplate db;
     private final ObjectMapper json;
 
@@ -23,7 +23,7 @@ class WorkspaceCampaignIds implements ApplicationRunner {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void run(ApplicationArguments args) throws Exception {
-        if (!hasMarker("synthetic-report-identifiers-v3") || hasMarker(MIGRATION)) return;
+        if (hasMarker(MIGRATION)) return;
         var campaigns = db.query("""
                 SELECT ad_resource_id, ad_platform, ad_platform_info
                 FROM ad_resource WHERE ad_resource_id LIKE 'afs-campaign-%' AND partner = 'AFS Media'
@@ -35,7 +35,7 @@ class WorkspaceCampaignIds implements ApplicationRunner {
 
     private void migrate(Campaign campaign) throws Exception {
         String oldId = campaign.id();
-        if (!oldId.matches("afs-campaign-[0-9]{3}")) return;
+        if (!oldId.matches("afs-campaign-[0-9]+")) return;
         long offset = Long.parseLong(oldId.substring("afs-campaign-".length())) * 7919;
         long base = switch (json.readTree(campaign.platform()).path(0).asText()) {
             case "TikTok" -> 1_850_127_310_500_000_000L;
@@ -54,7 +54,8 @@ class WorkspaceCampaignIds implements ApplicationRunner {
             replaceColumn(table, "ad_resource_id", oldId, newId);
         }
         for (String table : List.of("tiktok_data", "meta_data", "google_data", "taboola_data",
-                "tiktok_ad_group_info", "ad_resource_rule_log")) {
+                "tiktok_ad_group_info", "ad_resource_rule_log", "ad_landing_observation",
+                "ad_cohort_observation", "ad_creative_draft", "ad_alert_event")) {
             replaceColumn(table, "campaign_id", oldId, newId);
         }
         replaceJson("optimization_run", "plan", oldId, newId);
@@ -62,6 +63,15 @@ class WorkspaceCampaignIds implements ApplicationRunner {
         replaceJson("report_data_config", "value", oldId, newId);
         replaceJson("local_api_setting", "setting_value", oldId, newId);
         replaceJson("local_api_event", "payload", oldId, newId);
+        replaceJson("agent_checkpoint", "state_json", oldId, newId);
+        replacePlain("agent_checkpoint", "state_json", oldId, newId);
+        replacePlain("agent_execution_trace", "summary", oldId, newId);
+    }
+
+    private void replacePlain(String table, String column, String oldId, String newId) {
+        String identifier = "`" + column + "`";
+        db.update("UPDATE " + table + " SET " + identifier + " = REPLACE(" + identifier + ", ?, ?) WHERE "
+                + identifier + " LIKE ?", oldId, newId, "%" + oldId + "%");
     }
 
     private void replaceColumn(String table, String column, String oldId, String newId) {

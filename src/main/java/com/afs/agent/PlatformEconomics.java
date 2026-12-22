@@ -26,6 +26,24 @@ final class PlatformEconomics {
     static final int SLOTS_PER_SITE = 20;
     static final int ACTIVE_DAYS = 14;
 
+    /** First sequence number reserved for campaigns and articles added after the initial build. */
+    static final int BASE_SEQUENCE = SITE_COUNT * SLOTS_PER_SITE;
+
+    /**
+     * Decodes a campaign/article sequence number. Sequences below 640 are the original
+     * site*20+slot build; later sequences are daily additions that cycle publishers and use
+     * slots 5..19 so every new piece gets a distinct editorial angle and title.
+     */
+    static int siteIndexOfSequence(int sequence) {
+        if (sequence < BASE_SEQUENCE) return sequence / SLOTS_PER_SITE;
+        return Math.floorMod(sequence - BASE_SEQUENCE, SITE_COUNT);
+    }
+
+    static int slotOfSequence(int sequence) {
+        if (sequence < BASE_SEQUENCE) return sequence % SLOTS_PER_SITE;
+        return 5 + Math.floorMod((sequence - BASE_SEQUENCE) / SITE_COUNT, SLOTS_PER_SITE - 5);
+    }
+
     /**
      * Portfolio size per publisher. Real books are uneven: a mature publisher runs close to a full
      * account while a newer or weaker one carries fewer campaigns. Counts intentionally do not
@@ -209,17 +227,25 @@ final class PlatformEconomics {
      */
     private enum MarketProfile { PREMIUM, MAINSTREAM, VOLUME, EURO }
 
+    /**
+     * Ordered market mixes. The order matters: {@link #buildMarketPlans()} fills slots in map
+     * iteration order and then shuffles deterministically, so an unordered {@code Map.of} would
+     * give different country assignments per JVM run (and different campaign names between MySQL
+     * and H2). A LinkedHashMap keeps every process on the same plan.
+     */
     private static final java.util.Map<MarketProfile, java.util.Map<String, Integer>> MARKET_MIX =
             java.util.Map.of(
-                    MarketProfile.PREMIUM, java.util.Map.of(
-                            "US", 8, "GB", 4, "CA", 4, "AU", 3, "IE", 1),
-                    MarketProfile.MAINSTREAM, java.util.Map.of(
-                            "US", 7, "GB", 4, "CA", 3, "AU", 3, "NZ", 1, "IE", 1, "SG", 1),
-                    MarketProfile.VOLUME, java.util.Map.of(
-                            "US", 5, "GB", 3, "CA", 2, "AU", 2, "IN", 4, "PH", 2, "SG", 1, "ZA", 1),
-                    MarketProfile.EURO, java.util.Map.of(
-                            "US", 7, "GB", 3, "CA", 3, "AU", 3, "DE", 2, "FR", 2)
+                    MarketProfile.PREMIUM, orderedMix("US", 8, "GB", 4, "CA", 4, "AU", 3, "IE", 1),
+                    MarketProfile.MAINSTREAM, orderedMix("US", 7, "GB", 4, "CA", 3, "AU", 3, "NZ", 1, "IE", 1, "SG", 1),
+                    MarketProfile.VOLUME, orderedMix("US", 5, "GB", 3, "CA", 2, "AU", 2, "IN", 4, "PH", 2, "SG", 1, "ZA", 1),
+                    MarketProfile.EURO, orderedMix("US", 7, "GB", 3, "CA", 3, "AU", 3, "DE", 2, "FR", 2)
             );
+
+    private static java.util.Map<String, Integer> orderedMix(Object... pairs) {
+        java.util.Map<String, Integer> map = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) map.put((String) pairs[i], (Integer) pairs[i + 1]);
+        return java.util.Collections.unmodifiableMap(map);
+    }
 
     /** Vertical slugs that only make commercial sense on high-purchase-power inventory. */
     private static final java.util.Set<String> PREMIUM_VERTICALS = java.util.Set.of(
@@ -1124,8 +1150,8 @@ final class PlatformEconomics {
     /** Buying intent drives the last segment of a campaign name, the way a real account is built out. */
     static String campaignIntent(String platform, int slot) {
         String[] intents = switch (platform) {
-            case "TikTok" -> new String[]{"prosp", "lookalike", "retarget", "creative-test", "spark"};
-            case "Taboola" -> new String[]{"native", "feed", "retarget", "lookalike", "test"};
+            case "TikTok" -> new String[]{"prosp", "lookalike", "retarget", "creative", "spark"};
+            case "Taboola" -> new String[]{"native", "feed", "retarget", "lookalike", "brand"};
             case "Google" -> new String[]{"exact", "phrase", "pmax", "dSA", "brand"};
             default -> new String[]{"prosp", "lal", "retarget", "adv+", "asc"};
         };
@@ -1138,13 +1164,18 @@ final class PlatformEconomics {
      * themselves stay readable inside a real ad account.
      */
     static String campaignName(int siteIndex, int slot) {
+        return campaignNameForOrdinal(siteIndex, slot, slot + 1);
+    }
+
+    /** Campaign name inside a publisher account; the ordinal keeps growing as new campaigns launch. */
+    static String campaignNameForOrdinal(int siteIndex, int slot, int ordinal) {
         VerticalSpec v = vertical(siteIndex);
         Subtopic s = subtopic(siteIndex, slot);
         CountrySpec c = countryForSiteSlot(siteIndex, slot);
         String slug = s.slug();
         if (slug.length() > 22) slug = slug.substring(0, 22);
         return "%s_%s_%s_%s_%02d".formatted(platformPrefix(v.platform()), c.code(), slug,
-                campaignIntent(v.platform(), slot), slot + 1);
+                campaignIntent(v.platform(), slot), ordinal);
     }
 
     /**
@@ -1199,7 +1230,7 @@ final class PlatformEconomics {
             case "fr" -> ContentLibrary.nativeKeyword(s.titleFr(), "fr", seq + slot);
             default -> s.keyword();
         };
-        return ContentLibrary.keywordVariant(s.keyword(), nativeKeyword, c.lang(), slot, seq);
+        return WorkspaceWording.clean(ContentLibrary.keywordVariant(s.keyword(), nativeKeyword, c.lang(), slot, seq));
     }
 
     /** Content style drives title grammar: products are ranked, services are priced, topics are explained. */
@@ -1219,9 +1250,13 @@ final class PlatformEconomics {
     }
 
     static ContentLibrary.CampaignContent contentFor(int siteIndex, int slot) {
+        return contentFor(siteIndex, slot, siteIndex * SLOTS_PER_SITE + slot);
+    }
+
+    /** Content for a campaign/article identified by an explicit sequence (daily additions). */
+    static ContentLibrary.CampaignContent contentFor(int siteIndex, int slot, int sequence) {
         Subtopic s = subtopic(siteIndex, slot);
         CountrySpec c = countryForSiteSlot(siteIndex, slot);
-        int sequence = siteIndex * SLOTS_PER_SITE + slot;
         String localeTitle = switch (c.lang()) {
             case "de" -> s.titleDe();
             case "fr" -> s.titleFr();
@@ -1250,9 +1285,26 @@ final class PlatformEconomics {
                 default -> "the US";
             };
         };
-        return ContentLibrary.build(siteIndex, slot, siteCode(siteIndex), localeTitle, lead, copy,
+        return WorkspaceWording.clean(ContentLibrary.build(siteIndex, slot, siteCode(siteIndex), localeTitle, lead, copy,
                 s.keyword(), c.lang(), market, sequence, contentStyle(siteIndex),
-                vertical(siteIndex).platform());
+                vertical(siteIndex).platform()));
+    }
+
+    /**
+     * Platform-shaped ad resource id for campaigns launched after the initial build: same
+     * deterministic scheme as {@code WorkspaceCampaignIds}, so ids stay unique and match the
+     * platform-style ids used by the original campaign book.
+     */
+    static String platformResourceId(int siteIndex, int sequence) {
+        long number = sequence + 1L;
+        long offset = number * 7_919L;
+        return switch (vertical(siteIndex).platform()) {
+            case "TikTok" -> Long.toString(1_850_127_310_500_000_000L + offset);
+            case "Facebook" -> Long.toString(120_249_718_590_000_000L + offset);
+            case "Google" -> Long.toString(24_508_000_000L + offset);
+            case "Taboola" -> Long.toString(38_600_000L + offset);
+            default -> "afs-campaign-%03d".formatted(number);
+        };
     }
 
     /**
@@ -1260,8 +1312,12 @@ final class PlatformEconomics {
      * looks like a real affiliate deep link instead of a campaign id.
      */
     static String landingPageUrl(int siteIndex, int slot, String channelId) {
+        return landingPageUrl(siteIndex, slot, channelId, siteIndex * SLOTS_PER_SITE + slot);
+    }
+
+    static String landingPageUrl(int siteIndex, int slot, String channelId, int sequence) {
         String site = siteCode(siteIndex);
-        int seq = siteIndex * SLOTS_PER_SITE + slot + 1;
+        int seq = sequence + 1;
         String batch = Long.toString(((long) siteIndex * 7_919L + slot * 131L) % 9_000L + 1_000L, 36);
         String creative = Long.toString(((long) slot * 37L + siteIndex * 11L) % 1_296L, 36);
         return "https://%s.com/p/%s-%s-%03d?channel=%s".formatted(site, batch, creative, seq % 1000, channelId);
@@ -1472,9 +1528,14 @@ final class PlatformEconomics {
      * </ul>
      */
     static List<DailyRow> generateDailySeries(int siteIndex, int slot, LocalDate start, int days) {
+        return generateDailySeries(siteIndex, slot, start, days, siteIndex * SLOTS_PER_SITE + slot);
+    }
+
+    /** Daily series for an explicit sequence so campaigns added later get their own economics. */
+    static List<DailyRow> generateDailySeries(int siteIndex, int slot, LocalDate start, int days, int sequence) {
         VerticalSpec v = vertical(siteIndex);
         CountrySpec c = countryForSiteSlot(siteIndex, slot);
-        int seq = siteIndex * SLOTS_PER_SITE + slot;
+        int seq = sequence;
         Random rng = new Random(20261121L + seq * 997L + siteIndex * 13L);
 
         // Platform base economics (2025-2026 overseas AFS arbitrage).
@@ -1518,7 +1579,7 @@ final class PlatformEconomics {
 
         // Campaign archetype (across active slots 0..15):
         // ~31% scaling winners, ~38% core healthy, ~19% soft/fatiguing, ~12% bleeding stop-loss.
-        int archetypeBucket = Math.floorMod(slot * 7 + siteIndex * 5, 16);
+        int archetypeBucket = Math.floorMod(slot * 7 + siteIndex * 5 + (seq >= BASE_SEQUENCE ? 3 + (seq % 4) : 0), 16);
         double targetBaseRoas;
         double dailyRoasSlope;
         double scaleMult;

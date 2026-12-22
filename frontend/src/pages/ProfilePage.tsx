@@ -90,7 +90,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         root: activeLogin === "reviewer" ? 0 : 1,
         partner: "AFS Simulation Workspace",
         status: 1,
-        displayName: activeLogin === "reviewer" ? "陈静 · 预算审批官" : "林泽楷 · 模拟操作员",
+        displayName: activeLogin === "reviewer" ? "陈静 · 预算审批官" : "林泽楷 · 体验操作员",
         department: "海外商业化增长中心",
         jobTitle: activeLogin === "reviewer" ? "高级风控与预算审批官" : "全渠道买量负责人",
         email: `${activeLogin}@afs-media.com`,
@@ -188,7 +188,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const handleChangePassword = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (context.mode === "simulation") {
-      toast("模拟工作区不支持修改密码");
+      toast("体验工作区不支持修改密码");
       return;
     }
     if (!currentPassword.trim() || !newPassword.trim()) {

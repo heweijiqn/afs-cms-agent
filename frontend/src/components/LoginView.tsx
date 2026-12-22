@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { BootstrapContext, UserAccount } from "../types/cms";
-import { getLastAccountName, request, setCredentials } from "../modules/api";
+import { getLastAccountName, loginWithPassword, request, setCredentials } from "../modules/api";
 
 interface LoginViewProps {
   context: BootstrapContext;
@@ -45,9 +45,14 @@ export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }
       return;
     }
     setSubmitting(true);
-    setCredentials(trimmed, secret.trim(), persistSession);
     try {
-      const user = await request(simulated ? "/cms/agent/runs" : "/cms/user/login");
+      let user: unknown = null;
+      if (simulated) {
+        setCredentials(trimmed, secret.trim(), persistSession);
+        user = await request("/cms/agent/runs");
+      } else {
+        user = await loginWithPassword(trimmed, secret.trim(), persistSession);
+      }
       setSecret("");
       await onAuthenticated(simulated ? null : (user as UserAccount));
     } catch (err) {
@@ -78,7 +83,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }
               </div>
             </div>
             <span className="login-env-badge">
-              {simulated ? "演示工作区" : "企业生产环境"}
+              {simulated ? "体验工作区" : "企业生产环境"}
             </span>
           </div>
 

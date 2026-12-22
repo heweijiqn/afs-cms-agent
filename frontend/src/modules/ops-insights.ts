@@ -407,7 +407,7 @@ export async function renderAlertCenter(container: HTMLElement) {
               toneBadge(CHANNEL_LABELS[r.channel] || r.channel, "gray"),
               r.enabled ? toneBadge("已启用", "teal") : toneBadge("已停用", "gray"),
               `<div class="record-actions">
-                <button type="button" class="table-link" data-test-alert="${r.id}">测试推送</button>
+                <button type="button" class="table-link" data-test-alert="${r.id}">发送验证</button>
                 <button type="button" class="table-link" data-edit-alert="${r.id}">编辑</button>
                 <button type="button" class="table-link" data-del-alert="${r.id}">删除</button>
               </div>`
@@ -457,7 +457,7 @@ export async function renderAlertCenter(container: HTMLElement) {
     container.querySelectorAll("[data-test-alert]").forEach((btn: HTMLButtonElement) => {
       btn.onclick = () => busy(btn, async () => {
         const res = await request(`/cms/agent/ext/alerts/rules/${btn.dataset.testAlert}/test`, { body: {} });
-        toast(res.detail || (res.sent ? "测试消息已成功推送" : "测试推送未发送"));
+        toast(res.detail || (res.sent ? "验证消息已成功推送" : "发送验证未发送"));
       });
     });
 

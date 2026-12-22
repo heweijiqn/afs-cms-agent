@@ -29,28 +29,28 @@ const groups: Record<string, any> = {
           ["标题", "title"], ["文章 ID", "articleId"], ["站点", "site"], ["语言", "lang"],
           ["状态", row => ({ html: renderBadgeField(row.state, articleStates) })], ["更新时间", "utime"]
         ],
-        sample: [{ title: "示例落地页文章", articleId: "demo-article-01", site: "demo-site", lang: "en", state: "DRAFT" }] },
+        sample: [{ title: "落地页文章", articleId: "demo-article-01", site: "demo-site", lang: "en", state: "DRAFT" }] },
       materials: { title: "广告素材", url: "/cms/ad/material/list", pageIn: "body", filter: ["keyword", "关键词"], previewMedia: true,
         fields: [
           ["名称", "name"], ["素材 ID", "adMaterialId"],
           ["类型", row => ({ html: renderBadgeField(row.type, materialTypes) })],
           ["语言", "lang"], ["尺寸", "dimension"], ["负责人", "userName"]
         ],
-        sample: [{ name: "示例竖版创意", adMaterialId: "demo-asset-01", type: "IMAGE", lang: "en", dimension: "1080×1920", userName: "demo-operator" }] },
+        sample: [{ name: "竖版创意", adMaterialId: "demo-asset-01", type: "IMAGE", lang: "en", dimension: "1080×1920", userName: "demo-operator" }] },
       copy: { title: "广告文案", url: "/cms/ad/text/list", pageIn: "body", filter: ["name", "文案名称"], editor: "copy", rootEdit: true,
         fields: [
           ["文案组", "name"],
           ["条数", row => Array.isArray(row.textList) ? `${row.textList.length} 条` : "—"],
           ["文案内容", "textList"], ["更新时间", "utime"]
         ],
-        sample: [{ id: 1, name: "示例推广文案", textList: ["了解更多", "查看使用指南"] }] },
+        sample: [{ id: 1, name: "推广文案", textList: ["了解更多", "查看使用指南"] }] },
       categories: { title: "文章分类", url: "/cms/category/list",
         fields: [
           ["名称", "label"], ["标识", "value"],
           ["子分类数", row => `${row.childList?.length || 0} 个`],
           ["子分类", row => row.childList?.map(child => child.label)]
         ],
-        sample: [{ label: "示例分类", value: "demo-category", childList: [{ label: "示例子分类" }] }] }
+        sample: [{ label: "分类", value: "demo-category", childList: [{ label: "子分类" }] }] }
     }
   },
   accounts: {
@@ -73,13 +73,13 @@ const groups: Record<string, any> = {
           ["合作方", "partner"], ["负责人", "operator"],
           ["状态", row => ({ html: row.active ? toneBadge("启用", "teal") : toneBadge("停用", "gray") })]
         ],
-        sample: [{ name: "示例广告账号", accountId: "demo-ad-account", platform: "DEMO", partner: "demo-partner", operator: "demo-operator", active: true }] },
+        sample: [{ name: "广告账号", accountId: "demo-ad-account", platform: "DEMO", partner: "demo-partner", operator: "demo-operator", active: true }] },
       operators: { title: "后台操作员", url: "/cms/console/operators", pageIn: "get", restricted: true,
         fields: [
           ["账号", "name"], ["说明", "desc"], ["合作方", "partner"], ["站点", "sites"],
           ["状态", row => ({ html: row.status === 1 ? toneBadge("启用", "teal") : toneBadge("停用", "gray") })]
         ],
-        sample: [{ name: "demo-operator", desc: "示例操作员", partner: "demo-partner", sites: ["demo-site"], status: 1 }] }
+        sample: [{ name: "demo-operator", desc: "操作员", partner: "demo-partner", sites: ["demo-site"], status: 1 }] }
     }
   },
   reportconfig: {
@@ -87,7 +87,7 @@ const groups: Record<string, any> = {
     sections: {
       channels: { title: "渠道配置", url: "/cms/report/config/list", pageIn: "body", filter: ["site", "站点"], editor: "report",
         fields: [["站点", "site"], ["渠道", "channel"], ["说明", "desc"], ["更新时间", "utime"]],
-        sample: [{ site: "demo-site", channel: "demo-channel", desc: "示例报表渠道", value: "{}" }] }
+        sample: [{ site: "demo-site", channel: "demo-channel", desc: "报表渠道", value: "{}" }] }
     }
   }
 };

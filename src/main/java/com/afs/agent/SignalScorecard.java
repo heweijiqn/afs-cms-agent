@@ -102,7 +102,7 @@ final class SignalScorecard {
             cvrDetail = "点击到变现/转化承接效率优秀";
         } else if (cvr.compareTo(new BigDecimal("0.015")) >= 0) {
             cvrStatus = "YELLOW";
-            cvrDetail = "转化率处于行业均值区间，可通过落地页测试提升";
+            cvrDetail = "转化率处于行业均值区间，可通过落地页优化提升";
         } else {
             cvrStatus = "RED";
             cvrDetail = "转化率偏低，建议核查关键词意图与落地页匹配度";

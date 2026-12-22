@@ -76,7 +76,7 @@ const SAMPLE_CSV = `Campaign Name,Amount Spent,Conversion Value,Impressions,Clic
 FB_US_DentalImplants_Scale,420.50,685.20,38400,1180,142,2.1
 FB_CA_HearingAids_CBO,310.00,228.40,42100,360,24,4.2
 FB_AU_LasikVision_ABO,195.80,312.60,18500,590,68,1.8
-FB_GB_ClearAligners_Test,165.40,118.20,26300,210,16,3.8
+FB_GB_ClearAligners_Prosp,165.40,118.20,26300,210,16,3.8
 FB_DE_SeniorCare_Retarget,280.00,435.90,22400,820,95,2.4`;
 
 export async function renderAgentToolbox(container: HTMLElement, onDiagnose: (cid: string, btn: HTMLElement) => void) {
@@ -220,7 +220,7 @@ function renderCsvAnalyzerPanel(target: HTMLElement) {
           <h2>外部 CSV 报表一键诊断</h2>
           <p class="sub">上传或粘贴 Facebook Ads / Google Ads / TikTok 导出的 CSV 报表，自动识别字段并输出放量明星、出血止损与素材疲劳诊断。</p>
         </div>
-        <button type="button" class="button secondary" id="btn-load-sample-csv">载入示例 CSV</button>
+        <button type="button" class="button secondary" id="btn-load-sample-csv">载入 CSV 模板</button>
       </div>
       <form id="csv-analyze-form" class="form-grid">
         <label>数据来源平台
@@ -235,7 +235,7 @@ function renderCsvAnalyzerPanel(target: HTMLElement) {
           <input type="file" id="csv-file-input" accept=".csv,text/csv">
         </label>
         <label class="all">CSV 内容（支持中英文表头：Campaign / Spend / Revenue / Impressions / Clicks / Conversions / Frequency）
-          <textarea name="csvText" rows="7" placeholder="粘贴 CSV 文本，或点击上方选择文件 / 载入示例 CSV…"></textarea>
+          <textarea name="csvText" rows="7" placeholder="粘贴 CSV 文本，或点击上方选择文件 / 载入 CSV 模板…"></textarea>
         </label>
         <div class="form-actions all">
           <button type="submit" class="button">开始智能诊断</button>
@@ -252,7 +252,7 @@ function renderCsvAnalyzerPanel(target: HTMLElement) {
 
   $("#btn-load-sample-csv", target).onclick = () => {
     textarea.value = SAMPLE_CSV;
-    toast("已载入 Facebook 导出示例 CSV，点击「开始智能诊断」查看结果");
+    toast("已载入 Facebook 导出 CSV 模板，点击「开始智能诊断」查看结果");
   };
 
   fileInput.onchange = async () => {
@@ -325,7 +325,7 @@ async function renderCreativeLabPanel(target: HTMLElement, onDiagnose: (cid: str
         <div class="panel-head">
           <div>
             <h2>素材疲劳监测与创意工坊</h2>
-            <p class="sub">自动识别转化衰退的疲劳活动，按平台一键生成 Google 搜索文案 / Meta 信息流 / TikTok 短视频分镜脚本并入库测试。</p>
+            <p class="sub">自动识别转化衰退的疲劳活动，按平台一键生成 Google 搜索文案 / Meta 信息流 / TikTok 短视频分镜脚本并入库验证。</p>
           </div>
         </div>
         <form id="creative-gen-form" class="form-grid">
@@ -376,7 +376,7 @@ async function renderCreativeLabPanel(target: HTMLElement, onDiagnose: (cid: str
         <div class="panel-head">
           <div>
             <button type="button" class="button secondary small" id="experiment-import">导入实验观测</button>
-            <h3>A/B 测试观测对比看板（共 ${abTests.length} 组）</h3>
+            <h3>A/B 实验观测对比看板（共 ${abTests.length} 组）</h3>
             <p class="sub">按实际导入曝光和点击计算双样本 CTR 检验，多组比较使用 Bonferroni 校正；显示 1−校正 p 值，不代表胜出概率。须同一日期区间且满足近似条件。分流需在广告平台配置。</p>
           </div>
           <div class="action-set">
@@ -408,7 +408,7 @@ async function renderCreativeLabPanel(target: HTMLElement, onDiagnose: (cid: str
               actionsHtml
             ];
           }),
-          "当前暂无 A/B 测试记录。先在广告平台配置分流，再导入各组按日观测。"
+          "当前暂无 A/B 实验记录。先在广告平台配置分流，再导入各组按日观测。"
         )}
       </section>
 
@@ -416,14 +416,14 @@ async function renderCreativeLabPanel(target: HTMLElement, onDiagnose: (cid: str
         <div class="panel-head">
           <div>
             <h3>创意草稿箱（共 ${drafts.length} 条）</h3>
-            <p class="sub">点击「入库发布」将同步至「内容管理 → 广告文案」；点击「发起 A/B 测试」将进入上方 A/B 实验看板进行分流对比。</p>
+            <p class="sub">点击「入库发布」将同步至「内容管理 → 广告文案」；点击「发起 A/B 实验」将进入上方 A/B 实验看板进行分流对比。</p>
           </div>
           <button type="button" class="button secondary small" id="btn-go-adtext">查看已入库广告文案 →</button>
         </div>
         ${drafts.length ? `<div class="creative-draft-grid">${drafts.map((d: any) => {
           const isPublished = d.status === "PUBLISHED" || d.status === "AB_ADOPTED";
           const stTone = isPublished ? "teal" : d.status === "AB_TESTING" ? "amber" : "gray";
-          const stLabel = d.status === "AB_ADOPTED" ? "A/B 胜出已入库" : d.status === "PUBLISHED" ? "已入库发布" : d.status === "AB_TESTING" ? "A/B 测试中" : d.status === "AB_STOPPED" ? "实验已终止" : "草稿";
+          const stLabel = d.status === "AB_ADOPTED" ? "A/B 胜出已入库" : d.status === "PUBLISHED" ? "已入库发布" : d.status === "AB_TESTING" ? "A/B 实验中" : d.status === "AB_STOPPED" ? "实验已终止" : "草稿";
           return `<article class="creative-draft-card">
             <div class="brief-card-head">
               <strong>${e(d.headline)}</strong>
@@ -439,7 +439,7 @@ async function renderCreativeLabPanel(target: HTMLElement, onDiagnose: (cid: str
                   : `<button type="button" class="table-link" data-draft-st="${d.id}" data-st="PUBLISHED">入库发布</button>`}
                 ${d.status === "AB_TESTING" || d.status === "AB_ADOPTED" || d.status === "AB_STOPPED"
                   ? `<button type="button" class="table-link" data-scroll-ab>查看实验详情 ↑</button>`
-                  : `<button type="button" class="table-link" data-draft-st="${d.id}" data-st="AB_TESTING">发起 A/B 测试</button>`}
+                  : `<button type="button" class="table-link" data-draft-st="${d.id}" data-st="AB_TESTING">发起 A/B 实验</button>`}
               </div>
             </div>
           </article>`;
@@ -598,7 +598,7 @@ async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose:
           <div class="panel-head">
             <div>
               <h3>已生成的多语言创意与合规草稿箱（共 ${drafts.length} 条）</h3>
-              <p class="sub">支持一键全量入库发布到「内容管理 → 广告文案」，或直接发起双样本 A/B 测试。</p>
+              <p class="sub">支持一键全量入库发布到「内容管理 → 广告文案」，或直接发起双样本 A/B 实验。</p>
             </div>
             <button type="button" class="button secondary small" id="loc-go-adtext">查看内容管理中的广告文案</button>
           </div>
@@ -608,7 +608,7 @@ async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose:
               : drafts.map(d => {
                   const score = d.complianceScore || 90;
                   const scoreClass = score >= 85 ? "score-green" : score >= 60 ? "score-amber" : "score-red";
-                  const statusLabel = d.status === "PUBLISHED" ? "已入库发布" : d.status === "AB_TESTING" ? "A/B 测试中" : "草稿";
+                  const statusLabel = d.status === "PUBLISHED" ? "已入库发布" : d.status === "AB_TESTING" ? "A/B 实验中" : "草稿";
                   const statusTone = d.status === "PUBLISHED" ? "teal" : d.status === "AB_TESTING" ? "amber" : "gray";
 
                   return `
@@ -629,7 +629,7 @@ async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose:
                         ${toneBadge(statusLabel, statusTone as any)}
                         <div class="action-set">
                           <button type="button" class="button secondary small" data-pub-loc="${d.id}">一键入库发布</button>
-                          <button type="button" class="button secondary small" data-ab-loc="${d.id}">发起 A/B 测试</button>
+                          <button type="button" class="button secondary small" data-ab-loc="${d.id}">发起 A/B 实验</button>
                         </div>
                       </div>
                     </div>
@@ -752,7 +752,7 @@ async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose:
         busy(btn, async () => {
           const id = Number(btn.dataset.abLoc);
           await request(`/cms/agent/overseas/localization/drafts/${id}/status`, { body: { status: "AB_TESTING" } });
-          toast("已加入 A/B 测试队列");
+          toast("已加入 A/B 实验队列");
           renderLocalizationAndPolicyRadar(target, onDiagnose);
         });
       };

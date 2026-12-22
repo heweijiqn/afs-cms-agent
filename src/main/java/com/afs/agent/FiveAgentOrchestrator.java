@@ -321,7 +321,7 @@ class FiveAgentOrchestrator {
                 new LookalikePlan("1% Lookalike (高精核心)", topSeed + "（近 30 天 Top 20% 变现用户）",
                         "120万 ~ 240万", "优先出价 +10%，承接高确定性放量"),
                 new LookalikePlan("3% Lookalike (均衡扩量)", topSeed + " + 深度浏览停留 > 45s 访客",
-                        "350万 ~ 680万", "目标 CPA 出价，配合利益点创意测试"),
+                        "350万 ~ 680万", "目标 CPA 出价，配合利益点创意验证"),
                 new LookalikePlan("5% Lookalike (广泛探索)", "全站 AdSense 点击高 RPC 用户池",
                         "800万+", "保守出价（上限 70% TargetCPA），仅分配 15% 探索预算")
         );
@@ -346,7 +346,7 @@ class FiveAgentOrchestrator {
             trigger = "当前 CVR (" + monitor.cvrPct() + "%) 偏低，优先强化明确省钱/收益量化、权威对比与零风险保障";
         } else {
             strategy = "场景共鸣 + 社会认同扩量 (Social Proof & Scale)";
-            trigger = "CTR (" + monitor.ctrPct() + "%) 与 CVR (" + monitor.cvrPct() + "%) 均衡健康，生成多角度变体支撑放量 A/B 测试";
+            trigger = "CTR (" + monitor.ctrPct() + "%) 与 CVR (" + monitor.cvrPct() + "%) 均衡健康，生成多角度变体支撑放量 A/B 实验";
         }
 
         if (useLlm && gateway.isConfigured()) {
@@ -706,7 +706,7 @@ class FiveAgentOrchestrator {
         boolean hasPaused = creativeAudits.stream().anyMatch(c -> "PAUSE".equals(c.action()));
         if (hasPaused) {
             abActions.add(new AbTestAction("EXP-CREATIVE-REFRESH", "READY_TO_START", "START",
-                    "检测到评分 < 40 的低效素材，启动 20% 流量 A/B 测试导入 CreativeAgent 生成的新文案变体"));
+                    "检测到评分 < 40 的低效素材，启动 20% 流量 A/B 实验导入 CreativeAgent 生成的新文案变体"));
         }
         abActions.add(new AbTestAction("EXP-BID-DYNAMIC-" + input.campaignId(),
                 bidding.dynamicMultiplier() != 1.0 ? "READY_TO_START" : "OBSERVING",

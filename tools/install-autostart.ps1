@@ -2,7 +2,7 @@
 #
 #   AFS-CMS-Watchdog    at logon        -> tools\watchdog.ps1 (Docker Desktop/containers + app health)
 #   AFS-CMS-Backup      daily at 03:30  -> tools\backup-databases.ps1 (MySQL + pgvector + H2 snapshot)
-#   AFS-CMS-H2-TopUp    daily at 00:45  -> tools\topup-h2.ps1 (daily H2 fallback top-up + history growth)
+#   AFS-CMS-H2-TopUp    daily at 00:45  -> tools\topup-h2.ps1 (mirror MySQL into H2; self top-up fallback)
 #
 # All tasks go through tools\run-hidden.vbs so no PowerShell/Windows Terminal window appears.
 #
@@ -94,7 +94,7 @@ if (-not $SkipH2TopUp) {
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $h2Task -Action $action -Trigger $trigger -Settings $settings `
-        -Principal (New-TaskPrincipal) -Description "Daily top-up and random history growth for the H2 fallback database" -Force | Out-Null
+        -Principal (New-TaskPrincipal) -Description "Keep the H2 fallback in sync with MySQL (mirror; self top-up if MySQL is down)" -Force | Out-Null
     Write-Host "Registered $h2Task (daily at $H2TopUpAt, user $user)"
 }
 

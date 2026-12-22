@@ -18,7 +18,7 @@ OUT.mkdir(exist_ok=True)
 c = CmsClient()
 
 # discover a real campaign id first
-listing = c.post("/cms/ad/resource/list?pageIndex=1&pageSize=5", {"adPlatform": ["TikTok"]})
+listing = c.post("/cms/ad/resource/list?pageIndex=1&pageSize=5", {"adPlatform": "TikTok"})
 campaign_id = ""
 rules = []
 if listing.code == 0:

@@ -25,7 +25,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const displayLabel = userAccount?.displayName || accountName || "未登录";
   const subLabel =
     userAccount?.department ||
-    (context?.mode === "simulation" ? "模拟工作区" : "AFS 投放管理平台");
+    (context?.mode === "simulation" ? "体验工作区" : "AFS 投放管理平台");
   const avatarClass = getAvatarColorClass(userAccount?.avatarColor);
   const initial = getAvatarInitial(userAccount, accountName);
 

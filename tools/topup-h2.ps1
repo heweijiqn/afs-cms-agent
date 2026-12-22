@@ -1,9 +1,11 @@
 # Daily H2 fallback sync.
 #
-# MySQL is the primary database and its daemon top-up runs every 30 minutes. H2 is the fallback
-# workspace; this script opens it in a one-shot Spring Boot run, applies the same daily top-up and
-# the same random 3-30 days of historical growth, then exits. The two engines use the same
-# deterministic growth rule, so they stay aligned.
+# MySQL is the primary database and its daemon top-up runs every 30 minutes. This task keeps the
+# H2 fallback in step with it:
+#   1. Preferred: mirror MySQL -> H2 (tools\sync-mysql-to-h2.ps1), so both engines hold exactly
+#      the same campaigns, articles, feedback, report rows and observations.
+#   2. Fallback when MySQL is down: open H2 in a one-shot Spring Boot run and apply the same daily
+#      top-up, random 3-30 day history growth and campaign/article/feedback additions itself.
 #
 # Scheduled task: AFS-CMS-H2-TopUp (daily 00:45, see tools\install-autostart.ps1).
 # Skip if the H2 app itself is already serving on 9901 (it runs the same top-up in-process).
@@ -36,6 +38,23 @@ if (-not $mutex.WaitOne(0)) {
     exit 0
 }
 try {
+    # Preferred path: mirror the live MySQL workspace into the H2 fallback file.
+    $mirror = Join-Path $PSScriptRoot "sync-mysql-to-h2.ps1"
+    if (Test-Path $mirror) {
+        Write-Log "Trying MySQL -> H2 mirror first"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $mirror
+        $mirrorExit = $LASTEXITCODE
+        if ($mirrorExit -eq 0) {
+            Write-Log "H2 fallback mirrored from MySQL; done"
+            return
+        }
+        if ($mirrorExit -eq 3) {
+            Write-Log "H2 mirror skipped (H2 in use or copy failed); trying one-shot self top-up"
+        } else {
+            Write-Log "MySQL unavailable (exit $mirrorExit); running H2 self top-up"
+        }
+    }
+
     $jar = Get-ChildItem -Path $root -Filter "afs-cms*.jar" -File -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $jar) {

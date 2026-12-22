@@ -5,6 +5,8 @@ import com.afs.dao.AdAccountInfoMapper;
 import com.afs.dao.UserMapper;
 import com.afs.dao.model.AdAccountInfo;
 import com.afs.dao.model.User;
+import com.afs.service.PasswordService;
+import com.afs.service.SessionTokenService;
 import com.afs.utils.Consts;
 import com.afs.utils.JsonUtils;
 import com.afs.utils.ResponseUtils;
@@ -34,6 +36,10 @@ public class UserController {
 
     @Autowired
     UserMapper userMapper;
+    @Autowired
+    PasswordService passwordService;
+    @Autowired
+    SessionTokenService sessionTokens;
 
     @Autowired(required = false)
     AdAccountInfoMapper adAccountInfoMapper;
@@ -50,6 +56,46 @@ public class UserController {
         }
         User user = userMapper.get(userName);
         return ResponseUtils.result(buildProfileMap(user));
+    }
+
+    @Data
+    public static class LoginBody {
+        @javax.validation.constraints.NotBlank
+        private String name;
+        @javax.validation.constraints.NotBlank
+        private String password;
+    }
+
+    /**
+     * Password login is the only unauthenticated CMS POST. It verifies the BCrypt
+     * hash and returns a short-lived random token used solely for request signing.
+     */
+    @PostMapping("/user/login")
+    public ResponseUtils.Result passwordLogin(@RequestBody LoginBody body) {
+        String userName = body.getName() == null ? "" : body.getName().strip();
+        String password = body.getPassword() == null ? "" : body.getPassword();
+        User user = userMapper.get(userName);
+        if (user == null || user.status != User.StatusValid || !passwordService.matches(password, user.password)) {
+            return ResponseUtils.error(401, "账号或密码不正确");
+        }
+        if (passwordService.needsUpgrade(user.password)) {
+            userMapper.updatePassword(userName, passwordService.encodeForStorage(password));
+        }
+        try {
+            userMapper.touchLastLogin(userName);
+        } catch (Exception ignored) {
+            // Keep login resilient across minimal test schemas.
+        }
+        Map<String, Object> profile = buildProfileMap(user);
+        profile.put("sessionToken", sessionTokens.issue(userName));
+        return ResponseUtils.result(profile);
+    }
+
+    @PostMapping("/user/logout")
+    public ResponseUtils.Result logout(
+            @RequestHeader(value = SessionTokenService.HEADER_SESSION, required = false) String sessionToken) {
+        sessionTokens.revoke(sessionToken);
+        return ResponseUtils.ok();
     }
 
     @GetMapping("/user/profile")
@@ -113,13 +159,14 @@ public class UserController {
         }
         String oldPwd = body.getCurrentPassword() == null ? "" : body.getCurrentPassword().strip();
         String newPwd = body.getNewPassword() == null ? "" : body.getNewPassword().strip();
-        if (!StringUtils.equals(current.getPassword(), oldPwd)) {
+        if (!passwordService.matches(oldPwd, current.getPassword())) {
             return ResponseUtils.error(400, "当前密码不正确");
         }
-        if (newPwd.length() < 6 || newPwd.length() > 120) {
-            return ResponseUtils.error(400, "新密码长度需在 6 到 120 位之间");
+        if (newPwd.length() < 8 || newPwd.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
+            return ResponseUtils.error(400, "新密码长度需在 8 到 72 字节之间");
         }
-        userMapper.updatePassword(userName, newPwd);
+        userMapper.updatePassword(userName, passwordService.encode(newPwd));
+        sessionTokens.revokeUser(userName);
         return ResponseUtils.result(Map.of("updated", true));
     }
 
@@ -158,7 +205,13 @@ public class UserController {
         map.put("id", user.getId());
         map.put("name", user.getName());
         map.put("root", user.getRoot());
-        map.put("partner", StringUtils.defaultIfBlank(user.getPartner(), isRoot ? "AFS Media HQ" : "AFS Media"));
+        String partner = user.getPartner();
+        // Internal storage keeps "local" for the bootstrap admin, but the console should show
+        // the publisher group name rather than an environment label.
+        if (StringUtils.isBlank(partner) || "local".equalsIgnoreCase(partner.strip())) {
+            partner = isRoot ? "AFS Media HQ" : "AFS Media";
+        }
+        map.put("partner", partner);
         map.put("status", user.getStatus());
         map.put("displayName", StringUtils.defaultIfBlank(user.getDisplayName(), defaultDisplay));
         map.put("email", StringUtils.defaultIfBlank(user.getEmail(), defaultEmail));
@@ -211,7 +264,7 @@ public class UserController {
                         FROM ad_account_info
                         WHERE status = 1
                         ORDER BY id ASC
-                        LIMIT 24
+                        LIMIT 60
                         """, (rs, i) -> Map.of(
                         "id", rs.getLong("id"),
                         "name", StringUtils.defaultString(rs.getString("name")),
@@ -245,10 +298,16 @@ public class UserController {
     private int queryCampaignCount(User user, boolean isRoot) {
         if (jdbcTemplate == null) return 0;
         try {
+            // "纳管在投广告活动": only campaigns currently delivering count here; total campaigns
+            // (including archived ones) is shown on the campaign list page.
             Integer count = isRoot
-                    ? jdbcTemplate.queryForObject("SELECT COUNT(*) FROM ad_resource WHERE status = 1", Integer.class)
-                    : jdbcTemplate.queryForObject("SELECT COUNT(*) FROM ad_resource WHERE status = 1 AND am = ?",
-                            Integer.class, user.getName());
+                    ? jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM ad_resource WHERE status = 1 AND ad_platform_state = 'PLATFORM_ACTIVE'",
+                            Integer.class)
+                    : jdbcTemplate.queryForObject("""
+                            SELECT COUNT(*) FROM ad_resource
+                            WHERE status = 1 AND ad_platform_state = 'PLATFORM_ACTIVE' AND am = ?
+                            """, Integer.class, user.getName());
             return count != null ? count : 0;
         } catch (Exception ignored) {
             return 0;

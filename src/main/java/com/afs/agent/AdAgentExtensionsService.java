@@ -91,7 +91,7 @@ class AdAgentExtensionsService {
         if (isPlaceholderWebhook(url)) {
             result.put("sent", false);
             result.put("status", "PLACEHOLDER_URL");
-            result.put("detail", "当前为示例占位地址，请编辑规则替换为真实的飞书 / 钉钉 / 企业微信机器人 Webhook 地址后再测试推送");
+            result.put("detail", "当前为占位地址，请编辑规则替换为真实的飞书 / 钉钉 / 企业微信机器人 Webhook 地址后再发送验证");
             return result;
         }
 
@@ -137,12 +137,12 @@ class AdAgentExtensionsService {
         String name = String.valueOf(rule.get("NAME"));
         String channel = String.valueOf(rule.get("CHANNEL"));
         String url = rule.get("WEBHOOK_URL") == null ? "" : String.valueOf(rule.get("WEBHOOK_URL"));
-        String body = "**AFS 投放智能预警 · 连通性测试**\n"
+        String body = "**AFS 投放智能预警 · 连通性验证**\n"
                 + "- 规则名称：" + name + "\n"
                 + "- 通知通道：" + channel + "\n"
                 + "- 发送时间：" + OffsetDateTime.now().toString().substring(0, 19).replace('T', ' ') + "\n"
                 + "- 说明：收到此消息即表示机器人 Webhook 配置正常。";
-        return sendWebhook(channel, url, "AFS 投放预警测试 · " + name, body);
+        return sendWebhook(channel, url, "AFS 投放预警验证 · " + name, body);
     }
 
     private String buildWebhookPayload(String channel, String title, String markdownBody) throws Exception {

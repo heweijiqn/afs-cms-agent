@@ -42,13 +42,15 @@ class WorkspaceDataTopUp implements ApplicationRunner {
     private static final String GROWTH_MARKER_PREFIX = "data-growth-";
 
     private final JdbcTemplate db;
+    private final WorkspaceDailyExpansion dailyExpansion;
     private final boolean enabled;
     private final boolean topupOnly;
 
-    WorkspaceDataTopUp(JdbcTemplate db,
+    WorkspaceDataTopUp(JdbcTemplate db, WorkspaceDailyExpansion dailyExpansion,
                        @Value("${afs.workspace.data-topup:true}") boolean enabled,
                        @Value("${afs.workspace.topup-only:false}") boolean topupOnly) {
         this.db = db;
+        this.dailyExpansion = dailyExpansion;
         this.enabled = enabled;
         this.topupOnly = topupOnly;
     }
@@ -93,9 +95,10 @@ class WorkspaceDataTopUp implements ApplicationRunner {
     public Map<String, Object> topUp(boolean force) {
         LocalDate today = LocalDate.now(REPORT_ZONE);
         List<Map<String, Object>> campaigns = db.queryForList("""
-                SELECT ad_resource_id, article_id, channel_id, country, ad_platform
+                SELECT ad_resource_id, article_id, channel_id, country, ad_platform, campaign, land_page_url
                 FROM ad_resource
                 WHERE partner = ? AND ad_platform_state = 'PLATFORM_ACTIVE'
+                ORDER BY ad_resource_id
                 """, PlatformEconomics.PARTNER);
         if (campaigns.isEmpty()) return Map.of("campaigns", 0, "insertedDays", 0);
 
@@ -124,10 +127,22 @@ class WorkspaceDataTopUp implements ApplicationRunner {
             log.info("Data top-up: {} campaign-days across {} live campaigns, newest day {}",
                     insertedDays, touchedCampaigns, today);
         }
+        // New campaigns/articles, fresh feedback and observation snapshots keep the workspace
+        // itself moving, not only the daily rows of the original campaigns.
+        Map<String, Object> daily = dailyExpansion.expand(today);
         int totalRows = insertedDays + growthRows;
-        return Map.of("campaigns", touchedCampaigns, "insertedDays", totalRows,
-                "campaignDays", totalRows, "topupDays", insertedDays,
-                "growthDays", growthRows, "through", today.toString());
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("campaigns", touchedCampaigns);
+        result.put("insertedDays", totalRows);
+        result.put("campaignDays", totalRows);
+        result.put("topupDays", insertedDays);
+        result.put("growthDays", growthRows);
+        result.put("newCampaigns", daily.getOrDefault("newCampaigns", 0));
+        result.put("newArticles", daily.getOrDefault("newArticles", 0));
+        result.put("newFeedback", daily.getOrDefault("newFeedback", 0));
+        result.put("observations", daily.getOrDefault("observations", 0));
+        result.put("through", today.toString());
+        return result;
     }
 
     /** Random-but-deterministic number of historical days added on a calendar date (3..30). */
@@ -181,17 +196,23 @@ class WorkspaceDataTopUp implements ApplicationRunner {
         String campaignId = String.valueOf(campaign.get("ad_resource_id"));
         int sequence = sequenceOf(String.valueOf(campaign.get("article_id")));
         if (sequence < 0) return 0;
-        int siteIndex = sequence / PlatformEconomics.SLOTS_PER_SITE;
-        int slot = sequence % PlatformEconomics.SLOTS_PER_SITE;
+        int siteIndex = PlatformEconomics.siteIndexOfSequence(sequence);
+        int slot = PlatformEconomics.slotOfSequence(sequence);
         if (siteIndex < 0 || siteIndex >= PlatformEconomics.SITE_COUNT) return 0;
 
         int days = (int) java.time.temporal.ChronoUnit.DAYS.between(from, through) + 1;
-        var series = PlatformEconomics.generateDailySeries(siteIndex, slot, from, days);
+        var series = PlatformEconomics.generateDailySeries(siteIndex, slot, from, days, sequence);
         String platform = PlatformEconomics.vertical(siteIndex).platform();
         String channelId = String.valueOf(campaign.get("channel_id"));
         String country = String.valueOf(campaign.get("country"));
-        String campaignName = PlatformEconomics.campaignName(siteIndex, slot);
-        String landingUrl = PlatformEconomics.landingPageUrl(siteIndex, slot, channelId);
+        String campaignName = String.valueOf(campaign.get("campaign"));
+        if (campaignName.isBlank() || "null".equals(campaignName)) {
+            campaignName = PlatformEconomics.campaignName(siteIndex, slot);
+        }
+        String landingUrl = String.valueOf(campaign.get("land_page_url"));
+        if (landingUrl.isBlank() || "null".equals(landingUrl)) {
+            landingUrl = PlatformEconomics.landingPageUrl(siteIndex, slot, channelId, sequence);
+        }
         String accountId = PlatformEconomics.account(siteIndex).accountId();
         String publisher = "pub-" + (7_420_581_639_025_100L + (siteIndex + 1) * 137L);
         String appId = "afs-app-%02d".formatted(siteIndex + 1);

@@ -163,7 +163,7 @@ export async function workbench(target, context, section) {
     systemPage(target, context);
     return;
   }
-  target.innerHTML = pageHead(title, simulated ? "当前处于只读演练环境，外部操作仅校验参数。" : "查询和维护当前模块的业务资料。")
+  target.innerHTML = pageHead(title, simulated ? "当前处于只读模式，外部操作仅校验参数。" : "查询和维护当前模块的业务资料。")
     + `<section class="panel">${businessActions(section, context)}</section>`;
   wireBusinessActions(target, context, section);
 }
@@ -539,7 +539,7 @@ function renderResult(target, result, preview) {
       : json;
     display = `<pre>${e(shown)}</pre>`;
   }
-  target.innerHTML = `<div class="sub">${preview ? "模拟参数校验通过，未发送请求。" : "查询完成。"}</div>${display}`;
+  target.innerHTML = `<div class="sub">${preview ? "参数校验通过，未发送请求。" : "查询完成。"}</div>${display}`;
 }
 
 async function wireMaintenanceChoices(form, action) {
