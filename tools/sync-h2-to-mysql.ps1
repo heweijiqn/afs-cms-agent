@@ -48,11 +48,23 @@ New-Item -ItemType Directory -Force -Path $copy | Out-Null
 Copy-Item $H2Source (Join-Path $copy "cms.mv.db") -Force
 
 $repo = "D:\m2repo"
-$h2 = Get-ChildItem "$repo\com\h2database\h2\2.1.212\h2-*.jar" -ErrorAction SilentlyContinue |
+# H2 file format follows the H2 version in pom.xml (2.2.220+ uses write format 3).
+$h2Version = "2.2.220"
+$pom = Get-Content -Encoding UTF8 (Join-Path $root "pom.xml") -Raw -ErrorAction SilentlyContinue
+if ($pom -and $pom -match '(?s)<artifactId>h2</artifactId>\s*<version>([^<]+)</version>') { $h2Version = $Matches[1] }
+$h2 = Get-ChildItem "$repo\com\h2database\h2\$h2Version\h2-*.jar" -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -notmatch "sources" } | Select-Object -First 1
-$mysql = Get-ChildItem "$repo\mysql\mysql-connector-java\*\mysql-connector-java-*.jar" |
-    Where-Object { $_.Name -notmatch "sources" } | Select-Object -Last 1
-if (-not $h2) { throw "H2 2.1.212 driver not found under $repo" }
+if (-not $h2) {
+    $h2 = Get-ChildItem "$repo\com\h2database\h2" -Recurse -Filter "h2-*.jar" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch "sources" } | Sort-Object FullName -Descending | Select-Object -First 1
+}
+$mysql = Get-ChildItem "$repo\com\mysql\mysql-connector-j\*\mysql-connector-j-*.jar" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notmatch "sources" } | Sort-Object FullName -Descending | Select-Object -First 1
+if (-not $mysql) {
+    $mysql = Get-ChildItem "$repo\mysql\mysql-connector-java\*\mysql-connector-java-*.jar" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch "sources" } | Select-Object -Last 1
+}
+if (-not $h2) { throw "H2 driver not found under $repo" }
 if (-not $mysql) { throw "MySQL driver not found under $repo" }
 
 $javaHome = $env:JAVA_HOME

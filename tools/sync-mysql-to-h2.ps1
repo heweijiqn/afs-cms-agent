@@ -75,8 +75,12 @@ $pom = Get-Content -Encoding UTF8 (Join-Path $root "pom.xml") -Raw
 if ($pom -match '(?s)<artifactId>h2</artifactId>\s*<version>([^<]+)</version>') { $h2Version = $Matches[1] }
 $h2 = Get-ChildItem "$repo\com\h2database\h2\$h2Version\h2-*.jar" -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -notmatch "sources" } | Select-Object -First 1
-$mysql = Get-ChildItem "$repo\mysql\mysql-connector-java\*\mysql-connector-java-*.jar" -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -notmatch "sources" } | Select-Object -Last 1
+$mysql = Get-ChildItem "$repo\com\mysql\mysql-connector-j\*\mysql-connector-j-*.jar" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notmatch "sources" } | Sort-Object FullName -Descending | Select-Object -First 1
+if (-not $mysql) {
+    $mysql = Get-ChildItem "$repo\mysql\mysql-connector-java\*\mysql-connector-java-*.jar" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch "sources" } | Select-Object -Last 1
+}
 if (-not $h2 -or -not $mysql) { Write-Log "JDBC driver jars not found under $repo"; exit 3 }
 
 $javaHome = $env:JAVA_HOME

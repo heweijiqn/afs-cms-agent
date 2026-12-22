@@ -52,8 +52,12 @@ if (-not $h2) {
         Where-Object { $_.Name -notmatch "sources" } | Sort-Object FullName -Descending | Select-Object -First 1
 }
 if (-not $h2) { throw "H2 driver jar not found under $repo" }
-$mysql = Get-ChildItem "$repo\mysql\mysql-connector-java\*\mysql-connector-java-*.jar" |
-    Where-Object { $_.Name -notmatch "sources" } | Select-Object -Last 1
+$mysql = Get-ChildItem "$repo\com\mysql\mysql-connector-j\*\mysql-connector-j-*.jar" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notmatch "sources" } | Sort-Object FullName -Descending | Select-Object -First 1
+if (-not $mysql) {
+    $mysql = Get-ChildItem "$repo\mysql\mysql-connector-java\*\mysql-connector-java-*.jar" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch "sources" } | Select-Object -Last 1
+}
 $javaHome = $env:JAVA_HOME
 if (-not $javaHome) {
     $javaHome = Get-ChildItem "$env:USERPROFILE\.jdks" -Directory |
