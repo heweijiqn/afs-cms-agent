@@ -108,11 +108,20 @@
 }
 
 .nav-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 22px;
-  text-align: center;
-  font-size: 14px;
-  line-height: 1;
+  height: 22px;
+  flex: 0 0 22px;
   color: var(--ink-400);
+  transition: color 0.16s ease;
+}
+
+.nav-icon svg {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 
 .navigation a:hover .nav-icon,

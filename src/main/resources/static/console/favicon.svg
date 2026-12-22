@@ -1,16 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="64" height="64">
   <defs>
-    <linearGradient id="afs-bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b1524"/>
-      <stop offset="100%" stop-color="#173f73"/>
+    <linearGradient id="afs-bg" x1="7" y1="2" x2="41" y2="46" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3B82F6"/>
+      <stop offset="0.52" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#0E7490"/>
     </linearGradient>
-    <linearGradient id="afs-bar" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#bfdbfe"/>
-      <stop offset="100%" stop-color="#0f766e"/>
+    <linearGradient id="afs-shine" x1="24" y1="2" x2="24" y2="32" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="12" fill="url(#afs-bg)" stroke="#93c5fd" stroke-width="2.5"/>
-  <rect x="14" y="34" width="9" height="17" rx="3" fill="url(#afs-bar)"/>
-  <rect x="27.5" y="24" width="9" height="27" rx="3" fill="url(#afs-bar)"/>
-  <rect x="41" y="14" width="9" height="37" rx="3" fill="url(#afs-bar)"/>
+  <rect x="2" y="2" width="44" height="44" rx="13" fill="url(#afs-bg)"/>
+  <rect x="2" y="2" width="44" height="44" rx="13" fill="url(#afs-shine)"/>
+  <rect x="2.75" y="2.75" width="42.5" height="42.5" rx="12.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="1.5"/>
+  <path d="M13.4 33.4L24 12.6L34.6 33.4" fill="none" stroke="#FFFFFF" stroke-width="4.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M18.2 26.1H29.8" fill="none" stroke="#FFFFFF" stroke-width="4.3" stroke-linecap="round"/>
+  <circle cx="36.4" cy="13.2" r="2.7" fill="#5EEAD4"/>
 </svg>

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { BootstrapContext, UserAccount } from "../types/cms";
 import { getLastAccountName, loginWithPassword, request, setCredentials } from "../modules/api";
+import { BrandMark, NavIcon } from "./icons";
 
 interface LoginViewProps {
   context: BootstrapContext;
@@ -72,11 +73,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }
         <aside className="login-showcase" aria-label="平台能力介绍">
           <div className="login-showcase-head">
             <div className="login-brand-row">
-              <span className="brand-mark" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
+              <BrandMark />
               <div>
                 <strong>AFS 商业化投放平台</strong>
                 <small>Overseas AdOps &amp; Monetization Console</small>
@@ -96,28 +93,28 @@ export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }
 
           <div className="login-feature-list">
             <article className="login-feature-card">
-              <span className="login-feature-icon" aria-hidden="true">▦</span>
+              <span className="login-feature-icon" aria-hidden="true"><NavIcon name="reports" /></span>
               <div>
                 <h3>跨平台全漏斗 ROI 归因</h3>
                 <p>实时聚合买量消耗、点击转化与变现结算收入，精准核算单站点、单国家与单活动真实利润。</p>
               </div>
             </article>
             <article className="login-feature-card">
-              <span className="login-feature-icon" aria-hidden="true">≋</span>
+              <span className="login-feature-icon" aria-hidden="true"><NavIcon name="rules" /></span>
               <div>
                 <h3>自动化预算护栏与止损熔断</h3>
                 <p>支持多条件分时调价、异常高耗自动预警与放量阈值控制，守护买量资金安全。</p>
               </div>
             </article>
             <article className="login-feature-card">
-              <span className="login-feature-icon" aria-hidden="true">✦</span>
+              <span className="login-feature-icon" aria-hidden="true"><NavIcon name="agent" /></span>
               <div>
                 <h3>智能副驾驶与归因诊断</h3>
                 <p>秒级巡检全盘低效活动与未绑规则风险，自动生成带证据链与人工审批护栏的调优方案。</p>
               </div>
             </article>
             <article className="login-feature-card">
-              <span className="login-feature-icon" aria-hidden="true">◈</span>
+              <span className="login-feature-icon" aria-hidden="true"><NavIcon name="shield" /></span>
               <div>
                 <h3>企业级权限管控与审计追踪</h3>
                 <p>全链路加密鉴权与防重放保护，按站点和账户精细隔离权限，完整留存团队操作与审批记录。</p>

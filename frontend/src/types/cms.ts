@@ -105,35 +105,35 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     group: "投放运营",
     items: [
-      { id: "overview", label: "运营总览", icon: "▦" },
-      { id: "campaigns", label: "广告活动", icon: "▤" },
-      { id: "reports", label: "投放报表", icon: "▥" },
-      { id: "rules", label: "投放规则", icon: "≋" }
+      { id: "overview", label: "运营总览", icon: "overview" },
+      { id: "campaigns", label: "广告活动", icon: "campaigns" },
+      { id: "reports", label: "投放报表", icon: "reports" },
+      { id: "rules", label: "投放规则", icon: "rules" }
     ]
   },
   {
     group: "智能优化",
     items: [
-      { id: "agent", label: "智能体工作台", icon: "✦" },
-      { id: "ai", label: "AI 能力中心", icon: "✧" }
+      { id: "agent", label: "智能体工作台", icon: "agent" },
+      { id: "ai", label: "AI 能力中心", icon: "ai" }
     ]
   },
   {
     group: "资产与渠道",
     items: [
-      { id: "content", label: "内容管理", icon: "▧" },
-      { id: "accounts", label: "账号与渠道", icon: "◎" },
-      { id: "vault", label: "渠道密钥", icon: "◈" },
-      { id: "settings", label: "站点配置", icon: "⚙" }
+      { id: "content", label: "内容管理", icon: "content" },
+      { id: "accounts", label: "账号与渠道", icon: "accounts" },
+      { id: "vault", label: "渠道密钥", icon: "vault" },
+      { id: "settings", label: "站点配置", icon: "settings" }
     ]
   },
   {
     group: "系统与个人",
     items: [
-      { id: "dictionaries", label: "基础资料", icon: "☷" },
-      { id: "feedback", label: "用户反馈", icon: "≡" },
-      { id: "system", label: "系统运维", icon: "◉" },
-      { id: "profile", label: "个人资料", icon: "❖" }
+      { id: "dictionaries", label: "基础资料", icon: "dictionaries" },
+      { id: "feedback", label: "用户反馈", icon: "feedback" },
+      { id: "system", label: "系统运维", icon: "system" },
+      { id: "profile", label: "个人资料", icon: "profile" }
     ]
   }
 ];

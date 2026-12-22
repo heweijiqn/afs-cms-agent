@@ -1,6 +1,7 @@
 import React from "react";
 import { BootstrapContext, NAV_SECTIONS, RouteView, UserAccount } from "../types/cms";
 import { getAvatarColorClass, getAvatarInitial } from "../pages/ProfilePage";
+import { BrandMark, NavIcon } from "./icons";
 
 interface SidebarProps {
   activeRoute: RouteView;
@@ -32,11 +33,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className="sidebar">
       <a className="brand" href="#overview" aria-label="AFS 投放管理首页">
-        <span className="brand-mark" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
+        <BrandMark />
         <span>
           <strong>AFS</strong>
           <small>投放管理</small>
@@ -55,7 +52,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 aria-current={highlightedNav === item.id ? "page" : undefined}
               >
                 <span className="nav-icon" aria-hidden="true">
-                  {item.icon}
+                  <NavIcon name={item.icon} />
                 </span>
                 {item.label}
               </a>

@@ -61,7 +61,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
           list.push({
             id: `nav-${nav.id}`,
             group: "页面导航",
-            title: `${nav.icon} ${nav.label}`,
+            title: nav.label,
             subtitle: section.group,
             badge: `#${nav.id}`,
             action: () => {

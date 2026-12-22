@@ -18,10 +18,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 .brand{display:flex;gap:12px;align-items:center;margin:0 7px 22px;color:white}
 .brand strong{display:block;font-size:1.45rem;line-height:1.15;letter-spacing:.065em}
 .brand small,.sidebar-footer small{display:block;color:#caa7a9;font-size:.8rem}
-.brand-mark{display:grid;grid-template-columns:repeat(3,5px);gap:3px;align-items:end;justify-content:center;padding-bottom:11px;width:42px;height:42px;background:#e7acb0;border-radius:12px;flex-shrink:0}
-.brand-mark i{display:block;background:#3a1417;border-radius:2px;height:11px}
-.brand-mark i:nth-child(2){height:16px}
-.brand-mark i:nth-child(3){height:20px}
+.brand-mark{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;border-radius:12px;flex-shrink:0;overflow:hidden}
+.brand-mark svg{display:block;width:100%;height:100%}
 
 .navigation{display:grid;gap:3px;min-height:0;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none}
 .navigation::-webkit-scrollbar{display:none}
@@ -30,7 +28,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,
 .navigation a{min-height:38px;display:flex;align-items:center;gap:11px;padding:7px 11px;border-radius:9px;font-size:.91rem;font-weight:600}
 .navigation a:hover{background:#4a1d20;color:white}
 .navigation a[aria-current="page"]{background:#522023;color:#edbfc2;box-shadow:inset 3px 0 #d47077}
-.nav-icon{width:22px;text-align:center;font-size:1.12rem;line-height:1;color:#d9acaf}
+.nav-icon{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;flex:0 0 22px;color:#d9acaf}
 .navigation a[aria-current="page"] .nav-icon{color:#e48d93}
 .sidebar-footer{display:flex;align-items:center;gap:11px;margin-top:auto;padding:14px 10px 6px;border-top:1px solid #593134;font-size:.86rem}
 .sidebar-footer strong{display:block;color:#f9e7e8;font-size:.88rem;line-height:1.25}
@@ -528,7 +526,7 @@ pre{overflow:auto;padding:16px;border-radius:10px;background:#f8eeef;font-size:.
   .brand{margin:0 0 10px}
   .brand strong{font-size:1.2rem}
   .brand small,.sidebar-footer,.navigation p,.nav-icon{display:none}
-  .brand-mark{height:34px;width:34px;padding-bottom:6px}
+  .brand-mark{height:34px;width:34px}
   .navigation{display:flex;gap:4px;overflow:auto}
   .navigation a{white-space:nowrap;min-height:38px;font-size:.82rem;padding:6px 10px}
   .topbar{height:58px}
