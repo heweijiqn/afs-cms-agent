@@ -187,8 +187,8 @@ python tools\qa\ai_platform_check.py
 > 页面加载回归检查：`node tools/qa/agent_load_test.mjs`（5 项）。
 >
 > **分析结果不随切页丢失**：智能体工作台的状态快照（当前页签、选中的分析记录/对话、异常巡检与离线回放结果、
-> 五智能体结果）以及智能工具箱的 CSV 诊断、合规雷达结果会写入 `sessionStorage`，切换页面或刷新后自动恢复，
-> 退出登录时清空；工作流记录与副驾驶对话本身落库。持久化回归检查：`node tools/qa/agent_persist_test.mjs`（8 项）。
+> 异常巡检的 AI 深度解读、五智能体结果）以及智能工具箱的 CSV 诊断、合规雷达结果会写入 `sessionStorage`，切换页面或刷新后自动恢复，
+> 退出登录时清空；工作流记录与副驾驶对话本身落库。持久化回归检查：`node tools/qa/agent_persist_test.mjs`（10 项）。
 
 ---
 
