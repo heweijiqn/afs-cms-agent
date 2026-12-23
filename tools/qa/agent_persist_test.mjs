@@ -59,6 +59,20 @@ try {
   const fa2 = await cdp.eval(`({ len: (document.querySelector('#five-agent-output')?.innerText || '').length, tab: document.querySelector('[data-agent-tab][aria-pressed=true]')?.getAttribute('data-agent-tab') })`);
   check("five-agent result survives reload", fa2.len === fa0 && fa2.tab === 'five-agent', `afterReload=${JSON.stringify(fa2)}`);
 
+  // ---------- scan + AI interpretation ----------
+  await clickTab("scan", 1200);
+  await waitFor(() => cdp.eval("!!document.querySelector('#btn-ai-scan-interpret')"), 15000);
+  await cdp.eval(`document.querySelector('#btn-ai-scan-interpret').click()`);
+  await waitFor(() => cdp.eval("!!document.querySelector('#scan-ai-box .memory-lessons')"), 120000);
+  const scan0 = await cdp.eval(`({ scan: (document.querySelector('#scan-output')?.innerText || '').length, ai: (document.querySelector('#scan-ai-box')?.innerText || '').length })`);
+  await goto("#overview"); await goto("#agent", 1500);
+  await waitFor(() => cdp.eval("!!document.querySelector('#agent-tab-body')"), 10000); await sleep(1000);
+  const scan1 = await cdp.eval(`({ tab: document.querySelector('[data-agent-tab][aria-pressed=true]')?.getAttribute('data-agent-tab'), scan: (document.querySelector('#scan-output')?.innerText || '').length, ai: (document.querySelector('#scan-ai-box')?.innerText || '').length })`);
+  check("scan AI interpretation survives page switch", scan1.tab === 'scan' && scan1.scan === scan0.scan && scan1.ai === scan0.ai, `before=${JSON.stringify(scan0)} after=${JSON.stringify(scan1)}`);
+  await reload();
+  const scan2 = await cdp.eval(`({ tab: document.querySelector('[data-agent-tab][aria-pressed=true]')?.getAttribute('data-agent-tab'), scan: (document.querySelector('#scan-output')?.innerText || '').length, ai: (document.querySelector('#scan-ai-box')?.innerText || '').length })`);
+  check("scan AI interpretation survives reload", scan2.tab === 'scan' && scan2.scan === scan0.scan && scan2.ai === scan0.ai, `afterReload=${JSON.stringify(scan2)}`);
+
   // ---------- CSV diagnosis ----------
   await clickTab("toolbox", 1200);
   await cdp.eval(`document.querySelector('#agent-tab-body [data-tool="csv"]').click()`);

@@ -94,6 +94,7 @@ let safetyPolicy = null;
 let selectedSessionId;
 let chatSessions = [];
 let activeScanResult = null;
+let activeScanInterpret = null;
 let activeReplayResult = null;
 let activeFiveAgentResult = null;
 
@@ -118,6 +119,7 @@ function saveAgentState() {
       aiOnlyFilter,
       selectedSessionId: selectedSessionId || "",
       activeScanResult,
+      activeScanInterpret,
       activeReplayResult,
       activeFiveAgentResult
     }));
@@ -139,6 +141,7 @@ function restoreAgentState() {
     if (typeof saved.aiOnlyFilter === "boolean") aiOnlyFilter = saved.aiOnlyFilter;
     if (typeof saved.selectedSessionId === "string") selectedSessionId = saved.selectedSessionId || undefined;
     if (saved.activeScanResult) activeScanResult = saved.activeScanResult;
+    if (saved.activeScanInterpret) activeScanInterpret = saved.activeScanInterpret;
     if (saved.activeReplayResult) activeReplayResult = saved.activeReplayResult;
     if (saved.activeFiveAgentResult) activeFiveAgentResult = saved.activeFiveAgentResult;
   } catch {
@@ -188,6 +191,7 @@ export function resetAgent() {
   selectedSessionId = undefined;
   chatSessions = [];
   activeScanResult = null;
+  activeScanInterpret = null;
   activeReplayResult = null;
   activeFiveAgentResult = null;
   workflowViewMode = "list";
@@ -440,6 +444,13 @@ function detailMarkup(run, context) {
       <div id="run-trace-body"><p class="sub">展开查看各分析步骤耗时与执行状态…</p></div>
     </details>
     <section class="audit-section"><h3>执行账本与审计记录</h3><div id="ledger-box"></div><div id="audit"><p class="sub">正在读取…</p></div></section>`;
+}
+
+function scanAiMarkup(res: any) {
+  return `<section class="memory-lessons">
+    <h3>✦ AI 巡检深度诊断报告 ${res.aiPowered ? '<span class="badge teal">AI 实时生成</span>' : ""}</h3>
+    <div class="analysis-text">${renderMarkdown(res.analysis || "")}</div>
+  </section>`;
 }
 
 export async function agent(target, context, isCurrent, openLogin) {
@@ -1518,6 +1529,10 @@ export async function agent(target, context, isCurrent, openLogin) {
       output.innerHTML = toolbar + cards + table(["等级", "分类", "活动", "平台", "最新日报花费", "收入", "ROAS", "诊断摘要", "操作"],
         rows, "当前阈值下未发现异常或放量项，可调整目标 ROAS 或最低花费重试。");
 
+      // Restore the last AI interpretation of this scan (if any) so switching pages does not lose it.
+      const restoredAiBox = $("#scan-ai-box", output);
+      if (restoredAiBox && activeScanInterpret) restoredAiBox.innerHTML = scanAiMarkup(activeScanInterpret);
+
       const aiScanBtn = $("#btn-ai-scan-interpret", output);
       if (aiScanBtn) {
         aiScanBtn.onclick = () => busy(aiScanBtn, async () => {
@@ -1526,10 +1541,9 @@ export async function agent(target, context, isCurrent, openLogin) {
           const digest = `扫描活动数=${data.scannedCampaigns}, 急需止损=${counts.criticalBleed || 0}, 回收偏低=${counts.underperforming || 0}, 放量机会=${counts.scaleOpportunity || 0}, 缺规则护栏=${counts.ruleUnbound || 0}\n重点活动前8条：\n`
             + items.slice(0, 8).map(it => `- [${it.category}] ${it.name || it.campaignId} (${it.platform}): 花费=$${it.spend}, 收入=$${it.revenue}, ROAS=${it.roas}x`).join("\n");
           const res = await request(`${agentBase}/ext/scan-interpret`, { body: { contextText: digest } });
-          box.innerHTML = `<section class="memory-lessons">
-            <h3>✦ AI 巡检深度诊断报告 ${res.aiPowered ? '<span class="badge teal">AI 实时生成</span>' : ""}</h3>
-            <div class="analysis-text">${renderMarkdown(res.analysis || "")}</div>
-          </section>`;
+          activeScanInterpret = res;
+          saveAgentState();
+          box.innerHTML = scanAiMarkup(res);
         });
       }
 
@@ -1568,6 +1582,7 @@ export async function agent(target, context, isCurrent, openLogin) {
         body: { targetRoas: Number(vals.targetRoas) || 1.25, minimumSpend: Number(vals.minimumSpend) || 30 }
       });
       activeScanResult = data;
+      activeScanInterpret = null;
       saveAgentState();
       if (current() && activeTab === "scan") {
         paintScan(data);
