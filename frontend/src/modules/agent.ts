@@ -97,6 +97,57 @@ let activeScanResult = null;
 let activeReplayResult = null;
 let activeFiveAgentResult = null;
 
+// ---------------------------------------------------------------------------
+// Workbench state survives page switches and reloads.
+//
+// Results used to live only in module variables (and some only in the DOM), so leaving the
+// agent page and coming back — or reloading the tab — wiped the analysis the operator was
+// reading. The snapshot below keeps the active tab, selected run/chat, and the last scan,
+// replay and five-agent results in sessionStorage (cleared on logout).
+// ---------------------------------------------------------------------------
+const AGENT_STATE_KEY = "afs_agent_workbench_v1";
+const TOOLBOX_STATE_KEY = "afs_agent_toolbox_v1";
+
+function saveAgentState() {
+  try {
+    sessionStorage.setItem(AGENT_STATE_KEY, JSON.stringify({
+      activeTab,
+      workflowViewMode,
+      selectedId: selectedId || "",
+      filter,
+      aiOnlyFilter,
+      selectedSessionId: selectedSessionId || "",
+      activeScanResult,
+      activeReplayResult,
+      activeFiveAgentResult
+    }));
+  } catch {
+    // Storage may be unavailable (private mode/quota); state still lives in memory.
+  }
+}
+
+function restoreAgentState() {
+  try {
+    const raw = sessionStorage.getItem(AGENT_STATE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    const tabs = ["scan", "five-agent", "workflow", "copilot", "toolbox", "replay", "observability"];
+    if (typeof saved.activeTab === "string" && tabs.includes(saved.activeTab)) activeTab = saved.activeTab;
+    if (saved.workflowViewMode === "list" || saved.workflowViewMode === "kanban") workflowViewMode = saved.workflowViewMode;
+    if (typeof saved.selectedId === "string") selectedId = saved.selectedId || undefined;
+    if (typeof saved.filter === "string") filter = saved.filter;
+    if (typeof saved.aiOnlyFilter === "boolean") aiOnlyFilter = saved.aiOnlyFilter;
+    if (typeof saved.selectedSessionId === "string") selectedSessionId = saved.selectedSessionId || undefined;
+    if (saved.activeScanResult) activeScanResult = saved.activeScanResult;
+    if (saved.activeReplayResult) activeReplayResult = saved.activeReplayResult;
+    if (saved.activeFiveAgentResult) activeFiveAgentResult = saved.activeFiveAgentResult;
+  } catch {
+    // Ignore malformed snapshots and fall back to defaults.
+  }
+}
+
+restoreAgentState();
+
 const safetyModeLabels = {
   SHADOW: ["SHADOW · 影子观察（禁写）", "gray"],
   COPILOT: ["COPILOT · 人工协同审批", "teal"],
@@ -116,11 +167,13 @@ export function focusAgentRun(runId) {
   activeTab = "workflow";
   filter = "";
   aiOnlyFilter = false;
+  saveAgentState();
   location.hash = "#agent";
 }
 
 export function openAgentTab(tabName) {
   activeTab = tabName || "workflow";
+  saveAgentState();
   location.hash = "#agent";
 }
 
@@ -135,6 +188,15 @@ export function resetAgent() {
   selectedSessionId = undefined;
   chatSessions = [];
   activeScanResult = null;
+  activeReplayResult = null;
+  activeFiveAgentResult = null;
+  workflowViewMode = "list";
+  try {
+    sessionStorage.removeItem(AGENT_STATE_KEY);
+    sessionStorage.removeItem(TOOLBOX_STATE_KEY);
+  } catch {
+    // ignore storage restrictions
+  }
 }
 
 export async function refreshRuns() {
@@ -500,6 +562,7 @@ export async function agent(target, context, isCurrent, openLogin) {
   function setTab(next) {
     stopLiveStream();
     activeTab = next;
+    saveAgentState();
     target.querySelectorAll("[data-agent-tab]").forEach(btn => {
       btn.setAttribute("aria-pressed", String(btn.dataset.agentTab === activeTab));
     });
@@ -547,10 +610,12 @@ export async function agent(target, context, isCurrent, openLogin) {
 
     $("#wf-mode-list", tabBody).onclick = () => {
       workflowViewMode = "list";
+      saveAgentState();
       renderWorkflowTab();
     };
     $("#wf-mode-kanban", tabBody).onclick = () => {
       workflowViewMode = "kanban";
+      saveAgentState();
       renderWorkflowTab();
     };
 
@@ -633,6 +698,7 @@ export async function agent(target, context, isCurrent, openLogin) {
           card.onclick = () => {
             selectedId = card.dataset.kanbanRun;
             workflowViewMode = "list";
+            saveAgentState();
             renderWorkflowTab();
           };
         });
@@ -792,6 +858,7 @@ export async function agent(target, context, isCurrent, openLogin) {
 
     async function select(id) {
       selectedId = id;
+      saveAgentState();
       stopLiveStream();
       showHistory();
       detail.innerHTML = '<div class="placeholder">正在读取分析详情…</div>';
@@ -895,8 +962,8 @@ export async function agent(target, context, isCurrent, openLogin) {
       });
     }
 
-    $("#run-filter", tabBody).onchange = event => { filter = event.currentTarget.value; showHistory(); };
-    $("#ai-only-toggle", tabBody).onchange = event => { aiOnlyFilter = event.currentTarget.checked; showHistory(); };
+    $("#run-filter", tabBody).onchange = event => { filter = event.currentTarget.value; saveAgentState(); showHistory(); };
+    $("#ai-only-toggle", tabBody).onchange = event => { aiOnlyFilter = event.currentTarget.checked; saveAgentState(); showHistory(); };
 
     try {
       await refreshRuns();
@@ -1150,6 +1217,7 @@ export async function agent(target, context, isCurrent, openLogin) {
         }
       });
       activeFiveAgentResult = data;
+      saveAgentState();
       if (current() && activeTab === "five-agent") {
         paintFiveAgent(data);
         if (notify) {
@@ -1229,6 +1297,7 @@ export async function agent(target, context, isCurrent, openLogin) {
           const id = btn.dataset.deleteSession;
           await request(`${chatBase}/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
           if (selectedSessionId === id) selectedSessionId = undefined;
+          saveAgentState();
           await loadSessions();
         });
       });
@@ -1258,6 +1327,7 @@ export async function agent(target, context, isCurrent, openLogin) {
 
     async function selectSession(id) {
       selectedSessionId = id;
+      saveAgentState();
       paintSessionList();
       messagesEl.innerHTML = '<div class="placeholder">正在加载对话记录…</div>';
       try {
@@ -1498,6 +1568,7 @@ export async function agent(target, context, isCurrent, openLogin) {
         body: { targetRoas: Number(vals.targetRoas) || 1.25, minimumSpend: Number(vals.minimumSpend) || 30 }
       });
       activeScanResult = data;
+      saveAgentState();
       if (current() && activeTab === "scan") {
         paintScan(data);
         if (notify) {
@@ -1614,6 +1685,7 @@ export async function agent(target, context, isCurrent, openLogin) {
         }
       });
       activeReplayResult = data;
+      saveAgentState();
       if (current() && activeTab === "replay") {
         paintReplay(data);
         if (notify) {

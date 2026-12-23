@@ -72,6 +72,48 @@ export function extractMentionedCampaignIds(text: string): string[] {
 
 let activeTool: "patrol" | "csv" | "creative" | "localization" = "patrol";
 
+// CSV diagnosis and compliance-radar results used to live only in the DOM, so switching pages
+// wiped them. Keep the inputs and last result in sessionStorage (cleared on logout).
+const TOOLBOX_STATE_KEY = "afs_agent_toolbox_v1";
+
+interface CsvPanelState { platform: string; text: string; result: any | null }
+interface RadarPanelState { text: string; platform: string; country: string; result: any | null }
+
+let csvPanelState: CsvPanelState = { platform: "Auto", text: "", result: null };
+let radarPanelState: RadarPanelState = { text: "", platform: "Google", country: "US", result: null };
+
+function saveToolboxState() {
+  try {
+    sessionStorage.setItem(TOOLBOX_STATE_KEY, JSON.stringify({
+      activeTool, csv: csvPanelState, radar: radarPanelState
+    }));
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+function restoreToolboxState() {
+  try {
+    const raw = sessionStorage.getItem(TOOLBOX_STATE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (["patrol", "csv", "creative", "localization"].includes(saved.activeTool)) activeTool = saved.activeTool;
+    if (saved.csv && typeof saved.csv === "object") {
+      csvPanelState = { platform: saved.csv.platform || "Auto", text: saved.csv.text || "", result: saved.csv.result || null };
+    }
+    if (saved.radar && typeof saved.radar === "object") {
+      radarPanelState = {
+        text: saved.radar.text || "", platform: saved.radar.platform || "Google",
+        country: saved.radar.country || "US", result: saved.radar.result || null
+      };
+    }
+  } catch {
+    // ignore malformed snapshots
+  }
+}
+
+restoreToolboxState();
+
 const SAMPLE_CSV = `Campaign Name,Amount Spent,Conversion Value,Impressions,Clicks,Conversions,Frequency
 FB_US_DentalImplants_Scale,420.50,685.20,38400,1180,142,2.1
 FB_CA_HearingAids_CBO,310.00,228.40,42100,360,24,4.2
@@ -93,6 +135,7 @@ export async function renderAgentToolbox(container: HTMLElement, onDiagnose: (ci
   container.querySelectorAll("[data-tool]").forEach((btn: HTMLButtonElement) => {
     btn.onclick = () => {
       activeTool = (btn.dataset.tool as any) || "patrol";
+      saveToolboxState();
       renderAgentToolbox(container, onDiagnose);
     };
   });
@@ -212,6 +255,47 @@ async function renderPatrolPanel(target: HTMLElement) {
   }
 }
 
+function csvResultMarkup(data: any) {
+  const s = data.summary || {};
+  const verdictMap: Record<string, [string, string]> = {
+    SCALE: ["建议放量", "teal"],
+    PAUSE: ["急需止损", "red"],
+    REFRESH: ["素材疲劳", "amber"],
+    HOLD: ["平稳观察", "gray"]
+  };
+  return `
+    <div class="funnel-kpi-strip csv-kpi-strip">
+      <div><span class="muted">解析活动数</span><strong class="mono">${numeric(s.rowCount)}</strong></div>
+      <div><span class="muted">总花费</span><strong class="mono">${money(s.totalSpend)}</strong></div>
+      <div><span class="muted">总收入</span><strong class="mono">${money(s.totalRevenue)}</strong></div>
+      <div><span class="muted">综合 ROAS</span>${roasBadge(s.roas)}</div>
+      <div><span class="muted">放量 / 止损 / 疲劳</span><strong>${toneBadge(`${s.winnerCount} 放量`, "teal")} ${toneBadge(`${s.bleederCount} 止损`, "red")} ${toneBadge(`${s.fatigueCount} 疲劳`, "amber")}</strong></div>
+    </div>
+    ${data.aiDiagnosis ? `<section class="memory-lessons">
+      <h3>✦ AI 报表深度诊断总结 ${data.aiPowered ? toneBadge("AI 实时生成", "teal") : ""}</h3>
+      <pre class="brief-pre">${e(data.aiDiagnosis)}</pre>
+    </section>` : ""}
+    ${table(
+      ["活动名称", "花费", "收入", "利润", "ROAS", "CTR / CVR", "频次", "诊断结论", "可执行建议"],
+      (data.rows || []).map((r: any) => {
+        const [vl, vt] = verdictMap[r.verdict] || [r.verdict, "gray"];
+        return [
+          `<strong>${e(r.name)}</strong>`,
+          `<span class="mono">${money(r.spend)}</span>`,
+          `<span class="mono">${money(r.revenue)}</span>`,
+          `<span class="mono ${n(r.profit) >= 0 ? "profit-pos" : "profit-neg"}">${n(r.profit) >= 0 ? "+" : ""}${money(r.profit)}</span>`,
+          roasBadge(r.roas),
+          `<span class="mono">${percent(r.ctr)} / ${percent(r.cvr)}</span>`,
+          `<span class="mono">${r.frequency ? Number(r.frequency).toFixed(1) : "—"}</span>`,
+          toneBadge(vl, vt),
+          `<span class="muted">${e(r.suggestion)}</span>`
+        ];
+      }),
+      "未解析到有效活动行"
+    )}
+  `;
+}
+
 function renderCsvAnalyzerPanel(target: HTMLElement) {
   target.innerHTML = `
     <section class="panel">
@@ -247,11 +331,26 @@ function renderCsvAnalyzerPanel(target: HTMLElement) {
 
   const form = $("#csv-analyze-form", target) as HTMLFormElement;
   const textarea = form.elements.namedItem("csvText") as HTMLTextAreaElement;
+  const platformSelect = form.elements.namedItem("platform") as HTMLSelectElement;
   const fileInput = $("#csv-file-input", target) as HTMLInputElement;
   const resWrap = $("#csv-result-wrap", target) as HTMLElement;
 
+  // Restore previous input + diagnosis result (survives page switches and reloads).
+  platformSelect.value = csvPanelState.platform;
+  textarea.value = csvPanelState.text;
+  if (csvPanelState.result) resWrap.innerHTML = csvResultMarkup(csvPanelState.result);
+
+  const remember = () => {
+    csvPanelState.platform = platformSelect.value;
+    csvPanelState.text = textarea.value;
+    saveToolboxState();
+  };
+  textarea.addEventListener("input", remember);
+  platformSelect.addEventListener("change", remember);
+
   $("#btn-load-sample-csv", target).onclick = () => {
     textarea.value = SAMPLE_CSV;
+    remember();
     toast("已载入 Facebook 导出 CSV 模板，点击「开始智能诊断」查看结果");
   };
 
@@ -259,6 +358,7 @@ function renderCsvAnalyzerPanel(target: HTMLElement) {
     const file = fileInput.files?.[0];
     if (!file) return;
     textarea.value = await file.text();
+    remember();
     toast(`已读取文件：${file.name}`);
   };
 
@@ -269,44 +369,11 @@ function renderCsvAnalyzerPanel(target: HTMLElement) {
       const data = await request("/cms/agent/ext/csv-analyze", {
         body: { csvText: textarea.value, platform: v.platform }
       });
-      const s = data.summary || {};
-      const verdictMap: Record<string, [string, string]> = {
-        SCALE: ["建议放量", "teal"],
-        PAUSE: ["急需止损", "red"],
-        REFRESH: ["素材疲劳", "amber"],
-        HOLD: ["平稳观察", "gray"]
-      };
-      resWrap.innerHTML = `
-        <div class="funnel-kpi-strip csv-kpi-strip">
-          <div><span class="muted">解析活动数</span><strong class="mono">${numeric(s.rowCount)}</strong></div>
-          <div><span class="muted">总花费</span><strong class="mono">${money(s.totalSpend)}</strong></div>
-          <div><span class="muted">总收入</span><strong class="mono">${money(s.totalRevenue)}</strong></div>
-          <div><span class="muted">综合 ROAS</span>${roasBadge(s.roas)}</div>
-          <div><span class="muted">放量 / 止损 / 疲劳</span><strong>${toneBadge(`${s.winnerCount} 放量`, "teal")} ${toneBadge(`${s.bleederCount} 止损`, "red")} ${toneBadge(`${s.fatigueCount} 疲劳`, "amber")}</strong></div>
-        </div>
-        ${data.aiDiagnosis ? `<section class="memory-lessons">
-          <h3>✦ AI 报表深度诊断总结 ${data.aiPowered ? toneBadge("AI 实时生成", "teal") : ""}</h3>
-          <pre class="brief-pre">${e(data.aiDiagnosis)}</pre>
-        </section>` : ""}
-        ${table(
-          ["活动名称", "花费", "收入", "利润", "ROAS", "CTR / CVR", "频次", "诊断结论", "可执行建议"],
-          (data.rows || []).map((r: any) => {
-            const [vl, vt] = verdictMap[r.verdict] || [r.verdict, "gray"];
-            return [
-              `<strong>${e(r.name)}</strong>`,
-              `<span class="mono">${money(r.spend)}</span>`,
-              `<span class="mono">${money(r.revenue)}</span>`,
-              `<span class="mono ${n(r.profit) >= 0 ? "profit-pos" : "profit-neg"}">${n(r.profit) >= 0 ? "+" : ""}${money(r.profit)}</span>`,
-              roasBadge(r.roas),
-              `<span class="mono">${percent(r.ctr)} / ${percent(r.cvr)}</span>`,
-              `<span class="mono">${r.frequency ? Number(r.frequency).toFixed(1) : "—"}</span>`,
-              toneBadge(vl, vt),
-              `<span class="muted">${e(r.suggestion)}</span>`
-            ];
-          }),
-          "未解析到有效活动行"
-        )}
-      `;
+      csvPanelState.platform = v.platform;
+      csvPanelState.text = textarea.value;
+      csvPanelState.result = data;
+      saveToolboxState();
+      resWrap.innerHTML = csvResultMarkup(data);
     }, msg => errorIn(resWrap, msg));
   };
 }
@@ -531,6 +598,33 @@ const COUNTRY_LANG_MAP: Record<string, [string, string]> = {
   GB: ["en-GB", "英国 (UK - 务实理性与性价比)"]
 };
 
+function radarResultMarkup(res: any) {
+  const score = res.riskScore ?? 95;
+  const scoreClass = score >= 85 ? "score-green" : score >= 60 ? "score-amber" : "score-red";
+  const levelLabel = res.riskLevel === "COMPLIANT" ? "未发现明显风险（需复核）" : res.riskLevel === "WARNING" ? "轻度风险 (WARNING)" : "严重违规 (VIOLATION)";
+  const tokens = (res.flaggedTokens || []) as string[];
+  return `
+    <div class="radar-box">
+      <div class="radar-box-head">
+        <span class="radar-score-pill ${scoreClass}">风险筛查评分：${score} / 100</span>
+        ${toneBadge(levelLabel, score >= 85 ? "teal" : score >= 60 ? "amber" : "red")}
+      </div>
+      ${tokens.length > 0 ? `
+        <div>
+          <span class="secondary-text">检测到的敏感/风险词汇标签：</span>
+          <div class="radar-tokens">
+            ${tokens.map(t => `<span class="radar-token-tag">${e(t)}</span>`).join("")}
+          </div>
+        </div>
+      ` : '<div style="font-size:12.5px;color:#15803d;margin-bottom:6px">✓ 当前检查未命中风险；商标授权与宣称真实性须人工核实</div>'}
+      <div class="radar-sugg-box">
+        <strong>✦ 政策合规专家修改建议：</strong><br>
+        ${e(res.notice || "")}<br>${e(res.aiRevisionSuggestion || "请人工复核资质、事实与平台政策")}
+      </div>
+    </div>
+  `;
+}
+
 async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose: (cid: string, btn: HTMLElement) => void) {
   try {
     const [camps, drafts] = await Promise.all([
@@ -691,6 +785,13 @@ async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose:
     const runRadarBtn = $("#btn-run-radar", target);
     const radarInput = $("#radar-input-text", target) as HTMLTextAreaElement;
     const radarBox = $("#radar-result-box", target);
+    if (radarInput) {
+      radarInput.value = radarPanelState.text;
+      radarInput.addEventListener("input", () => { radarPanelState.text = radarInput.value; saveToolboxState(); });
+    }
+    if (platSel && radarPanelState.platform) platSel.value = radarPanelState.platform;
+    if (countrySel && radarPanelState.country) countrySel.value = radarPanelState.country;
+    if (radarBox && radarPanelState.result) radarBox.innerHTML = radarResultMarkup(radarPanelState.result);
     if (runRadarBtn && radarInput && radarBox) {
       runRadarBtn.onclick = () => {
         const txt = radarInput.value.trim();
@@ -706,31 +807,12 @@ async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose:
               targetCountry: countrySel.value || "US"
             }
           });
-          const score = res.riskScore ?? 95;
-          const scoreClass = score >= 85 ? "score-green" : score >= 60 ? "score-amber" : "score-red";
-          const levelLabel = res.riskLevel === "COMPLIANT" ? "未发现明显风险（需复核）" : res.riskLevel === "WARNING" ? "轻度风险 (WARNING)" : "严重违规 (VIOLATION)";
-          const tokens = (res.flaggedTokens || []) as string[];
-
-          radarBox.innerHTML = `
-            <div class="radar-box">
-              <div class="radar-box-head">
-                <span class="radar-score-pill ${scoreClass}">风险筛查评分：${score} / 100</span>
-                ${toneBadge(levelLabel, score >= 85 ? "teal" : score >= 60 ? "amber" : "red")}
-              </div>
-              ${tokens.length > 0 ? `
-                <div>
-                  <span class="secondary-text">检测到的敏感/风险词汇标签：</span>
-                  <div class="radar-tokens">
-                    ${tokens.map(t => `<span class="radar-token-tag">${e(t)}</span>`).join("")}
-                  </div>
-                </div>
-              ` : '<div style="font-size:12.5px;color:#15803d;margin-bottom:6px">✓ 当前检查未命中风险；商标授权与宣称真实性须人工核实</div>'}
-              <div class="radar-sugg-box">
-                <strong>✦ 政策合规专家修改建议：</strong><br>
-                ${e(res.notice || "")}<br>${e(res.aiRevisionSuggestion || "请人工复核资质、事实与平台政策")}
-              </div>
-            </div>
-          `;
+          radarPanelState.text = txt;
+          radarPanelState.platform = platSel.value || "Google";
+          radarPanelState.country = countrySel.value || "US";
+          radarPanelState.result = res;
+          saveToolboxState();
+          radarBox.innerHTML = radarResultMarkup(res);
         });
       };
     }
