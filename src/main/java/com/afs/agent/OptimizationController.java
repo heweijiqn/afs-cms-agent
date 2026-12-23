@@ -183,7 +183,9 @@ class OptimizationController {
         BigDecimal targetRoas = request != null && request.targetRoas() != null
                 ? request.targetRoas() : new BigDecimal("1.25");
         BigDecimal targetCpa = request == null ? null : request.targetCpa();
-        boolean useLlm = request == null || !Boolean.FALSE.equals(request.useLlmForCreative());
+        // LLM enrichment is opt-in: the dashboard opens with a fast deterministic run unless the
+        // caller explicitly asks for model-generated creative synthesis.
+        boolean useLlm = request != null && Boolean.TRUE.equals(request.useLlmForCreative());
         int maxChange = request != null && request.maxChangePercent() != null ? request.maxChangePercent() : 15;
         int iteration = request != null && request.iteration() != null ? request.iteration() : 1;
         return fiveAgentOrchestrator.runClosedLoop(cid, targetRoas, targetCpa, useLlm, maxChange, iteration);

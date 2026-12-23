@@ -27,6 +27,10 @@ import org.springframework.stereotype.Service;
 @Service
 class FiveAgentOrchestrator {
     private static final Logger log = LoggerFactory.getLogger(FiveAgentOrchestrator.class);
+    /** Repeat requests for the same campaign and parameters reuse the computed plan for two minutes. */
+    private static final long LOOP_CACHE_TTL_MS = 120_000L;
+    /** The LLM synthesis is optional enrichment; never let a slow model block the deterministic run. */
+    private static final long LLM_SYNTHESIS_TIMEOUT_SECONDS = 40L;
 
     private final CmsCampaignDataService cmsData;
     private final CmsReportSource scenarios;
@@ -34,6 +38,10 @@ class FiveAgentOrchestrator {
     private final AgentSafetyPolicyService safetyPolicy;
     private final AgentTelemetryService telemetry;
     private final ObjectMapper json;
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedLoop> loopCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record CachedLoop(long at, Map<String, Object> result) {}
 
     FiveAgentOrchestrator(CmsCampaignDataService cmsData, CmsReportSource scenarios,
                           AiModelGateway gateway, AgentSafetyPolicyService safetyPolicy,
@@ -97,6 +105,17 @@ class FiveAgentOrchestrator {
         CmsCampaignDataService.CampaignPackage pkg = resolvePackage(campaignId, tRoas, cap);
         var input = pkg.input();
         var evidence = pkg.evidence();
+
+        String cacheKey = input.campaignId() + "|" + tRoas.stripTrailingZeros().toPlainString()
+                + "|" + (targetCpaOverride == null ? "-" : targetCpaOverride.stripTrailingZeros().toPlainString())
+                + "|" + useLlmForCreative + "|" + cap + "|" + curIter;
+        long requestAt = System.currentTimeMillis();
+        CachedLoop cached = loopCache.get(cacheKey);
+        if (cached != null && requestAt - cached.at() < LOOP_CACHE_TTL_MS) {
+            Map<String, Object> hit = new LinkedHashMap<>(cached.result());
+            hit.put("cached", true);
+            return hit;
+        }
 
         // 1. MonitorAgent
         MonitorReport monitor = runMonitorAgent(input, tRoas, targetCpaOverride);
@@ -162,6 +181,11 @@ class FiveAgentOrchestrator {
         out.put("bidding", bidding);
         out.put("optimize", optimize);
         out.put("safety", safetyPolicy.summary());
+        if (loopCache.size() > 64) {
+            long cutoff = requestAt - LOOP_CACHE_TTL_MS;
+            loopCache.entrySet().removeIf(entry -> entry.getValue().at() < cutoff);
+        }
+        loopCache.put(cacheKey, new CachedLoop(requestAt, out));
         return out;
     }
 
@@ -414,7 +438,24 @@ class FiveAgentOrchestrator {
                     baseCr.strategy(), bidding.recommendedBid(), bidding.dynamicMultiplier(),
                     campName, country);
 
-            var call = gateway.chat(resolved, List.of(UserMessage.from(prompt)), List.of());
+            // Bound the optional enrichment so a slow/timing-out model cannot hold the whole request
+            // for the gateway's 90s read timeout; the deterministic five-agent result is already ready.
+            var future = java.util.concurrent.CompletableFuture.supplyAsync(
+                    () -> gateway.chat(resolved, List.of(UserMessage.from(prompt)), List.of()));
+            AiModelGateway.ChatCallResult call;
+            try {
+                call = future.get(LLM_SYNTHESIS_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException timeout) {
+                future.cancel(true);
+                throw new IllegalStateException("LLM synthesis timed out after " + LLM_SYNTHESIS_TIMEOUT_SECONDS + "s");
+            } catch (java.util.concurrent.ExecutionException failure) {
+                Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+                throw new IllegalStateException(cause.getMessage() == null ? "LLM synthesis failed" : cause.getMessage(), cause);
+            } catch (InterruptedException interrupted) {
+                future.cancel(true);
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("LLM synthesis interrupted");
+            }
             long dur = System.currentTimeMillis() - start;
             String raw = (call.message() == null || call.message().text() == null) ? "" : call.message().text();
             telemetry.recordNode(null, null, "afs_five_agent_loop", "five_agent_llm_synthesis", "OK",

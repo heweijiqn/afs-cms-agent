@@ -1590,3 +1590,22 @@ pre,
     grid-template-columns: 1fr;
   }
 }
+
+/* Checklist-style checkbox inside a toolbar (e.g. five-agent LLM enrichment toggle). */
+.toolbar .inline-check {
+  margin: 0;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink-700);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.toolbar .inline-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--brand-600);
+}

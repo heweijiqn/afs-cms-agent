@@ -925,9 +925,12 @@ export async function agent(target, context, isCurrent, openLogin) {
         <label class="publisher-field">目标广告活动<select name="campaignId"><option value="">正在加载活动…</option></select></label>
         <label>目标 ROAS<input type="number" name="targetRoas" step="0.05" min="0.1" value="1.25" required></label>
         <label>预算调幅上限 (%)<input type="number" name="maxChangePercent" step="1" min="5" max="20" value="15" required></label>
+        <label class="inline-check" title="关闭时使用确定性规则，约 0.2 秒返回；开启后额外调用大模型生成创意与解读（约 10–40 秒，超时自动回退）">
+          <input type="checkbox" name="useLlmForCreative"> 大模型创意增强（可选）
+        </label>
         <button type="submit" class="button">运行五智能体闭环</button>
       </form>
-      <div id="five-agent-output"><div class="placeholder">正在初始化五智能体闭环分析…</div></div>
+      <div id="five-agent-output"><div class="placeholder">选择目标活动与参数后，点击「运行五智能体闭环」开始分析。<br/>默认走确定性 5-Agent 流程（约 0.2 秒返回）；勾选「大模型创意增强」会额外生成创意与解读，约 10–40 秒，超时自动回退确定性结果。</div></div>
     </section>`;
 
     const form = $("#five-agent-form", tabBody);
@@ -1134,12 +1137,15 @@ export async function agent(target, context, isCurrent, openLogin) {
 
     async function runFiveAgent(notify = false) {
       const vals = formValues(form);
+      if (!activeFiveAgentResult) {
+        output.innerHTML = '<div class="placeholder">正在运行五智能体闭环分析…</div>';
+      }
       const data = await request(`${agentBase}/five-agent/run`, {
         body: {
           campaignId: vals.campaignId || undefined,
           targetRoas: Number(vals.targetRoas) || 1.25,
           maxChangePercent: Number(vals.maxChangePercent) || 15,
-          useLlmForCreative: true,
+          useLlmForCreative: Boolean(vals.useLlmForCreative),
           iteration: 1
         }
       });
@@ -1147,7 +1153,7 @@ export async function agent(target, context, isCurrent, openLogin) {
       if (current() && activeTab === "five-agent") {
         paintFiveAgent(data);
         if (notify) {
-          toast(`五智能体闭环完成：健康分 ${data.monitor?.healthScore}/100 · 生成 ${(data.creative?.variants || []).length} 条文案 · 建议出价 $${data.bidding?.recommendedBid}`);
+          toast(`五智能体闭环完成：健康分 ${data.monitor?.healthScore}/100 · 生成 ${(data.creative?.variants || []).length} 条文案 · 建议出价 $${data.bidding?.recommendedBid}${data.cached ? "（缓存结果）" : ""}`);
         }
       }
     }
@@ -1157,8 +1163,10 @@ export async function agent(target, context, isCurrent, openLogin) {
       busy($('button[type="submit"]', form), () => runFiveAgent(true), msg => errorIn(output, msg));
     };
 
+    // Never auto-run the closed loop when the tab opens: the deterministic run is cheap but
+    // optional LLM synthesis can take tens of seconds, and nothing should happen before the
+    // operator explicitly clicks "运行五智能体闭环".
     if (activeFiveAgentResult) paintFiveAgent(activeFiveAgentResult);
-    else runFiveAgent(false).catch(err => { if (current() && activeTab === "five-agent") errorIn(output, err.message); });
   }
 
   // =========================================================================
