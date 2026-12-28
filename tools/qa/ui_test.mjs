@@ -340,6 +340,15 @@ try {
     historyPaging.indexRows > 0 && historyPaging.indexRows <= 5 &&
     /每页 5 条/.test(historyPaging.evalPager) && /每页 5 条/.test(historyPaging.indexPager),
     JSON.stringify(historyPaging));
+  await cdp.eval(`document.querySelector('#ai-eval')?.closest('.panel')?.scrollIntoView({ block: 'start' })`);
+  await sleep(350);
+  await cdp.send("Page.captureScreenshot", { format: "png" })
+    .then(r => fs.writeFileSync(path.join(OUT, "ai-history.png"), Buffer.from(r.data, "base64")));
+  await cdp.eval(`document.querySelector('#ai-prompts')?.closest('.panel')?.scrollIntoView({ block: 'start' })`);
+  await sleep(350);
+  await cdp.send("Page.captureScreenshot", { format: "png" })
+    .then(r => fs.writeFileSync(path.join(OUT, "ai-prompts.png"), Buffer.from(r.data, "base64")));
+  await cdp.eval(`window.scrollTo(0, 0)`);
   await cdp.eval(`document.querySelector('#ai-overview [data-cache-detail]')?.click()`);
   await waitFor(() => cdp.eval(`!!document.querySelector('#modal[open] #modal-content .ai-cache-note')`), 8000).catch(() => null);
   const cacheDetail = await cdp.eval(`(() => ({
@@ -384,6 +393,12 @@ try {
       check("prompt editor opens with existing content",
         promptEditor.open && promptEditor.valueLength > 20 && promptEditor.save === "发布新版本并激活",
         JSON.stringify(promptEditor));
+      await cdp.send("Page.captureScreenshot", { format: "png" })
+        .then(r => fs.writeFileSync(path.join(OUT, "ai-prompt-editor.png"), Buffer.from(r.data, "base64")));
+    }
+    if (name === "eval run detail opens") {
+      await cdp.send("Page.captureScreenshot", { format: "png" })
+        .then(r => fs.writeFileSync(path.join(OUT, "ai-eval-detail.png"), Buffer.from(r.data, "base64")));
     }
     await cdp.eval(`document.querySelector('#close-modal')?.click()`);
     await waitFor(() => cdp.eval(`!document.querySelector('#modal[open]')`), 5000).catch(() => null);
@@ -426,6 +441,8 @@ try {
   check("AI index browser lists documents and chunk counts",
     /篇文档/.test(indexBrowser.summary) && /个切片/.test(indexBrowser.summary) && indexBrowser.rows > 0,
     JSON.stringify(indexBrowser).slice(0, 180));
+  await cdp.send("Page.captureScreenshot", { format: "png" })
+    .then(r => fs.writeFileSync(path.join(OUT, "ai-index-browser.png"), Buffer.from(r.data, "base64")));
   await cdp.eval(`document.querySelector('#ai-index-results [data-index-document]')?.click()`);
   await waitFor(() => cdp.eval(`!!document.querySelector('#modal[open] .ai-chunk-card .ai-chunk-content')`), 12000)
     .catch(() => null);
@@ -436,6 +453,8 @@ try {
   }))()`);
   check("AI document drill-down shows concrete chunk content",
     indexChunks.chunks > 0 && indexChunks.text.length > 20, JSON.stringify(indexChunks).slice(0, 200));
+  await cdp.send("Page.captureScreenshot", { format: "png" })
+    .then(r => fs.writeFileSync(path.join(OUT, "ai-index-chunks.png"), Buffer.from(r.data, "base64")));
   await cdp.eval(`document.querySelector('#close-modal')?.click()`);
   await waitFor(() => cdp.eval(`!document.querySelector('#modal[open]')`), 5000).catch(() => null);
   await cdp.eval(`(() => {
