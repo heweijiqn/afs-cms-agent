@@ -8,39 +8,104 @@
 ![MySQL](https://img.shields.io/badge/MySQL-8-4479A1)
 ![pgvector](https://img.shields.io/badge/pgvector-HNSW-336791)
 
-## 功能截图
+## 界面预览
 
-以下截图来自当前版本的真实控制台页面。
+### 投放运营
 
 <table>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/overview.png" alt="运营总览">
-      <br><strong>运营总览</strong>：跨平台消耗、收入、净利润、ROAS、趋势与智能待办
+      <br><strong>运营总览</strong>：消耗、收入、净利润、ROAS、趋势与智能待办
     </td>
     <td width="50%">
-      <img src="docs/screenshots/agent-workbench.png" alt="智能体工作台">
-      <br><strong>智能体工作台</strong>：优化审批、证据链、护栏校验与执行追踪
+      <img src="docs/screenshots/campaigns.png" alt="广告活动">
+      <br><strong>广告活动</strong>：跨平台活动、规则绑定、审核状态与诊断入口
     </td>
   </tr>
   <tr>
     <td>
-      <img src="docs/screenshots/ai-platform.png" alt="AI 能力中心">
-      <br><strong>AI 能力中心</strong>：向量库、语义缓存、评测与索引任务
+      <img src="docs/screenshots/content.png" alt="内容管理">
+      <br><strong>内容管理</strong>：文章、广告素材、广告文案与站点内容分类
     </td>
+    <td>
+      <img src="docs/screenshots/feedback.png" alt="用户反馈">
+      <br><strong>用户反馈</strong>：站点评分、语言、评论与满意度汇总
+    </td>
+  </tr>
+</table>
+
+### 智能体工作台
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/agent-workbench.png" alt="分析与审批">
+      <br><strong>分析与审批</strong>：诊断决策卡、护栏结论、证据链与人工审批
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/agent-scan.png" alt="异常巡检">
+      <br><strong>异常巡检</strong>：损失、低回收、放量机会与缺规则活动
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <img src="docs/screenshots/agent-five-agent.png" alt="五智能体闭环">
+      <br><strong>五智能体闭环</strong>：监控、受众、创意、出价与预算优化
+    </td>
+    <td>
+      <img src="docs/screenshots/agent-observability.png" alt="运行统计">
+      <br><strong>运行统计</strong>：节点耗时、数据调用与模型执行效率
+    </td>
+  </tr>
+</table>
+
+### AI 能力中心
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/ai-platform.png" alt="AI 能力中心">
+      <br><strong>AI 能力中心</strong>：向量库、语义缓存、评测、索引与运维入口
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/ai-search.png" alt="RAG 检索">
+      <br><strong>RAG 检索</strong>：相关度排序、来源类型、文档标题与切片片段
+    </td>
+  </tr>
+  <tr>
     <td>
       <img src="docs/screenshots/ai-history.png" alt="评测历史与向量索引">
-      <br><strong>评测历史与向量索引</strong>：全量历史、每页 5 条、可点击查看索引
+      <br><strong>评测与索引</strong>：5000 条评测历史与向量索引任务分页
+    </td>
+    <td>
+      <img src="docs/screenshots/vector-index-chunks.png" alt="文档与切片">
+      <br><strong>文档与切片</strong>：切片编号、索引 ID、token、时间与完整正文
     </td>
   </tr>
   <tr>
     <td>
-      <img src="docs/screenshots/prompt-editor.png" alt="提示词版本编辑">
-      <br><strong>提示词版本编辑</strong>：编辑正文、变量校验、发布新版本并自动激活
+      <img src="docs/screenshots/ai-prompts.png" alt="提示词实际用途">
+      <br><strong>提示词注册表</strong>：6 类已接入模板、变量、版本与激活状态
     </td>
     <td>
-      <img src="docs/screenshots/vector-index-chunks.png" alt="文档切片">
-      <br><strong>文档与切片</strong>：查看具体文档、切片编号、tokens 与完整正文
+      <img src="docs/screenshots/prompt-editor.png" alt="提示词编辑">
+      <br><strong>提示词编辑</strong>：变量校验、发布新版本、自动激活与回滚
+    </td>
+  </tr>
+</table>
+
+### 系统运维与移动端
+
+<table>
+  <tr>
+    <td width="70%">
+      <img src="docs/screenshots/system.png" alt="系统运维">
+      <br><strong>系统运维</strong>：服务健康检查、数据重算与日报工具
+    </td>
+    <td width="30%">
+      <img src="docs/screenshots/mobile-overview.png" alt="移动端运营总览" width="260">
+      <br><strong>移动端</strong>：响应式导航、指标卡与趋势视图
     </td>
   </tr>
 </table>
@@ -230,7 +295,7 @@ afs-cms/
 │  └─ db/mysql/                      MySQL DDL
 ├─ src/test/                         后端测试
 ├─ tools/qa/                         浏览器巡检与接口验收脚本
-├─ docs/screenshots/                 README 功能截图
+├─ docs/screenshots/                 界面图片资源
 ├─ docs/interview/                   项目讲解与面试材料
 ├─ Start-LocalCms.vbs                H2 单机启动
 └─ Start-LocalCms-MySql.vbs          MySQL + pgvector 启动
