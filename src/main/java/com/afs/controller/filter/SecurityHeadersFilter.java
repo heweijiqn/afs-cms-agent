@@ -40,6 +40,12 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
         response.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
         response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
         response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+        String path = request.getRequestURI();
+        if ("/".equals(path) || "/index.html".equals(path)
+                || "/console".equals(path) || "/console/".equals(path)) {
+            response.setHeader("Cache-Control", "no-store");
+            response.setHeader("Pragma", "no-cache");
+        }
         chain.doFilter(request, response);
     }
 

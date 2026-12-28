@@ -7,6 +7,8 @@ export const ModalHost: React.FC = () => {
     if (!modal) return;
     // Esc / 浏览器原生关闭时同步背景滚动锁，并释放上一次的弹窗内容。
     const onClose = () => {
+      // close 事件可能异步派发；若用户已经打开下一个弹窗，不能清空新内容。
+      if (modal.open) return;
       syncModalState();
       const content = document.getElementById("modal-content");
       content?.replaceChildren();

@@ -48,6 +48,7 @@ class AdAgentExtensionsService {
     private final AiModelGateway gateway;
     private final AgentTelemetryService telemetry;
     private final OptimizationWorkflow workflow;
+    private final PromptRegistry prompts;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .build();
@@ -57,7 +58,7 @@ class AdAgentExtensionsService {
                              AdOpsInsightsService opsInsights,
                              AiModelGateway gateway,
                              AgentTelemetryService telemetry, OverseasEvidenceService evidence,
-                             OptimizationWorkflow workflow) {
+                             OptimizationWorkflow workflow, PromptRegistry prompts) {
         this.evidence = evidence;
         this.db = db;
         this.json = json;
@@ -66,6 +67,7 @@ class AdAgentExtensionsService {
         this.gateway = gateway;
         this.telemetry = telemetry;
         this.workflow = workflow;
+        this.prompts = prompts;
     }
 
     // =========================================================================
@@ -553,13 +555,16 @@ class AdAgentExtensionsService {
                 ? "Facebook/Meta 信息流广告（包含吸睛标题、前两行高点击Hook、痛点+卖点正文、行动号召CTA）"
                 : "Google 搜索与展示广告（高意图搜索标题、卖点提炼Hook、高转化描述正文、行动号召CTA）";
 
-        String prompt = """
-                你是顶尖广告创意总监。请紧密围绕商品或活动主题「%s」，为「%s」生成 3 组风格完全不同、极具吸引力、符合该商品真实属性的高转化广告创意。
-                切入角度要求：%s。
+        String prompt = prompts.render("creative.lab", Map.of(
+                "vertical", topic,
+                "market", platform,
+                "format", formatGuide,
+                "angle", styleDesc)) + """
+
                 必须结合「%s」的具体品类特征（例如如果是水果/生鲜就写果园现摘、甜度爆汁、冷链坏果包赔；如果是数码/美妆/跨境服务就写对应行业痛点与卖点，严禁套用空洞的通用模板！）。
                 请严格只输出 JSON 数组（不要输出任何 Markdown 代码块标记或多余解释），数组中包含 3 个对象，每个对象必须包含以下 4 个字符串字段：
                 [{"headline":"广告主标题","hook":"前3秒钩子或核心卖点提炼","body":"广告正文或短视频分镜脚本","cta":"行动号召按钮文案"}]
-                """.formatted(topic, formatGuide, styleDesc, topic);
+                """.formatted(topic);
 
         String raw = callLlm("creative_lab_agent", prompt);
         if (raw == null || raw.isBlank()) return List.of();
@@ -872,11 +877,11 @@ class AdAgentExtensionsService {
     }
 
     Map<String, Object> interpretAnomalyScan(String contextText) {
-        String prompt = """
-                你是资深广告投放总监。以下是系统刚刚完成的「全盘异常活动巡检」数据摘要：
-                %s
+        String prompt = prompts.render("anomaly.scan", Map.of(
+                "metrics", contextText == null || contextText.isBlank() ? "全盘巡检正常" : contextText)) + """
+
                 请用中文输出一份有针对性的「AI 巡检深度诊断报告」（包含：1. 当前全盘最核心的风险隐患与出血点；2. 最具扩量潜力的放量突破口；3. 今日最优先的 3 项具体调整动作，点名具体活动名称和建议调幅百分比，控制在 260 字以内）。
-                """.formatted(contextText == null || contextText.isBlank() ? "全盘巡检正常" : contextText);
+                """;
         String analysis = callLlm("anomaly_scan_agent", prompt);
         boolean aiPowered = analysis != null && !analysis.isBlank();
         return Map.of(

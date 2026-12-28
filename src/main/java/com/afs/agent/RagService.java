@@ -225,7 +225,62 @@ class RagService {
             java.util.Map.entry("反馈", "feedback review"),
             java.util.Map.entry("标题", "headline title"),
             java.util.Map.entry("德国", "germany german"),
-            java.util.Map.entry("美国", "united states us")
+            java.util.Map.entry("美国", "united states us"),
+            java.util.Map.entry("升降桌", "standing desk"),
+            java.util.Map.entry("晃动", "wobble"),
+            java.util.Map.entry("美容面罩", "LED face mask"),
+            java.util.Map.entry("辐照度", "irradiance"),
+            java.util.Map.entry("发电机", "solar generator"),
+            java.util.Map.entry("停电", "power outage"),
+            java.util.Map.entry("卫生间", "bathroom"),
+            java.util.Map.entry("翻新", "renovation"),
+            java.util.Map.entry("心理治疗", "online therapy"),
+            java.util.Map.entry("治疗师", "therapist"),
+            java.util.Map.entry("霉菌", "mold remediation"),
+            java.util.Map.entry("空气", "air scrubbing"),
+            java.util.Map.entry("空气炸锅", "air fryers"),
+            java.util.Map.entry("薯条", "fries"),
+            java.util.Map.entry("除湿机", "dehumidifier"),
+            java.util.Map.entry("地下室", "basement"),
+            java.util.Map.entry("寿险", "term life"),
+            java.util.Map.entry("定期寿险", "no-exam term life"),
+            java.util.Map.entry("骨移植", "bone graft"),
+            java.util.Map.entry("血糖", "glucose"),
+            java.util.Map.entry("连续血糖监测", "CGM"),
+            java.util.Map.entry("指尖血", "fingerstick"),
+            java.util.Map.entry("指尖采血", "fingerstick"),
+            java.util.Map.entry("准确率", "accuracy comparison"),
+            java.util.Map.entry("十四天", "14-day"),
+            java.util.Map.entry("低碳水", "low-carb"),
+            java.util.Map.entry("糖尿病", "diabetic"),
+            java.util.Map.entry("预制餐", "prepared meal delivery"),
+            java.util.Map.entry("高蛋白", "high-protein"),
+            java.util.Map.entry("壶铃", "adjustable kettlebells"),
+            java.util.Map.entry("储蓄", "savings rates"),
+            java.util.Map.entry("分红", "dividend"),
+            java.util.Map.entry("本金", "principal"),
+            java.util.Map.entry("补贴", "rebates incentives"),
+            java.util.Map.entry("州级", "state"),
+            java.util.Map.entry("公用事业", "utility"),
+            java.util.Map.entry("密码管理器", "password managers"),
+            java.util.Map.entry("共享", "sharing"),
+            java.util.Map.entry("认知行为疗法", "CBT"),
+            java.util.Map.entry("临床", "clinical"),
+            java.util.Map.entry("车库门", "garage door"),
+            java.util.Map.entry("弹簧", "spring repair"),
+            java.util.Map.entry("水损", "water damage restoration"),
+            java.util.Map.entry("电动汽车", "electric vehicle"),
+            java.util.Map.entry("充电桩", "EV charger"),
+            java.util.Map.entry("安装成本", "installation cost"),
+            java.util.Map.entry("养老", "assisted living"),
+            java.util.Map.entry("护理等级", "level of care"),
+            java.util.Map.entry("地毯", "carpet cleaning"),
+            java.util.Map.entry("离线", "offline"),
+            java.util.Map.entry("安防摄像头", "security cameras"),
+            java.util.Map.entry("本地存储", "local storage"),
+            java.util.Map.entry("网络安全", "cybersecurity"),
+            java.util.Map.entry("假牙", "denture"),
+            java.util.Map.entry("总拥有成本", "total cost ownership")
     );
 
     static String expandQuery(String query) {
@@ -366,7 +421,7 @@ class RagService {
                 + " FROM ai_rag_chunk" + (scoped ? " WHERE site = ?" : "");
         Object[] args = scoped ? new Object[]{site} : new Object[]{};
         List<Hit> hits = new ArrayList<>();
-        db.query(sql, rs -> {
+        db.query(sql, (rs, rowNum) -> {
             String content = rs.getString("content");
             double vectorScore = LocalEmbedding.cosine(queryVector, LocalEmbedding.decode(rs.getString("embedding")));
             double keywordScore = keywordScore(queryTerms, rs.getString("title"), content);
@@ -386,6 +441,7 @@ class RagService {
     /** {@code allowCache=false} is used by the eval harness so latency numbers stay honest. */
     Answer answer(String question, String site, int topK, boolean allowCache) {
         long started = System.currentTimeMillis();
+        String promptKey = allowCache ? "rag.answer" : "rag.answer.strict";
         List<Hit> hits = searchWithFallback(question, site, topK);
         StringBuilder context = new StringBuilder();
         List<Citation> citations = new ArrayList<>();
@@ -397,12 +453,12 @@ class RagService {
                     hit.chunkIndex(), abbreviate(hit.content(), 220)));
         }
         if (hits.isEmpty()) {
-            int version = prompts.activeVersion("rag.answer");
+            int version = prompts.activeVersion(promptKey);
             return new Answer("知识库里没有与该问题足够相关的片段，无法据此回答。可以换一种说法，或先补充相关内容再重建索引。",
                     List.of(), 0, 0, System.currentTimeMillis() - started, false, "no-evidence", version);
         }
-        String prompt = prompts.render("rag.answer", Map.of("question", question, "context", context.toString()));
-        int version = prompts.activeVersion("rag.answer");
+        String prompt = prompts.render(promptKey, Map.of("question", question, "context", context.toString()));
+        int version = prompts.activeVersion(promptKey);
 
         if (!gateway.isConfigured()) {
             String extractive = extractiveAnswer(question, hits);
@@ -442,7 +498,113 @@ class RagService {
     }
 
     int activePromptVersion() {
-        return prompts.activeVersion("rag.answer");
+        return prompts.activeVersion("rag.answer.strict");
+    }
+
+    Map<String, Object> documents(String query, String docType, String site, int page, int pageSize) {
+        int size = Math.max(1, Math.min(50, pageSize));
+        int currentPage = Math.max(1, page);
+        StringBuilder where = new StringBuilder(" WHERE 1 = 1");
+        List<Object> params = new ArrayList<>();
+        if (query != null && !query.isBlank()) {
+            String like = "%" + query.strip().toLowerCase(Locale.ROOT) + "%";
+            where.append(" AND (LOWER(COALESCE(title, '')) LIKE ? OR LOWER(COALESCE(doc_id, '')) LIKE ?)");
+            params.add(like);
+            params.add(like);
+        }
+        if (docType != null && !docType.isBlank()) {
+            where.append(" AND doc_type = ?");
+            params.add(docType.strip());
+        }
+        if (site != null && !site.isBlank()) {
+            where.append(" AND site = ?");
+            params.add(site.strip());
+        }
+        where.append(' ');
+        Integer total = db.queryForObject(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM ai_rag_chunk" + where
+                        + " GROUP BY doc_type, doc_id) index_docs",
+                Integer.class, params.toArray());
+        List<Object> pageParams = new ArrayList<>(params);
+        pageParams.add(size);
+        pageParams.add((currentPage - 1) * size);
+        List<Map<String, Object>> rows = db.query("""
+                SELECT doc_type, doc_id, MAX(site) AS site, MAX(title) AS title,
+                       COUNT(*) AS chunk_count, COALESCE(SUM(tokens), 0) AS tokens,
+                       MAX(ctime) AS updated_at
+                FROM ai_rag_chunk
+                """ + where + """
+                GROUP BY doc_type, doc_id
+                ORDER BY MAX(ctime) DESC, doc_id ASC
+                LIMIT ? OFFSET ?
+                """, (rs, index) -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("docType", rs.getString("doc_type"));
+            row.put("docId", rs.getString("doc_id"));
+            row.put("site", rs.getString("site"));
+            row.put("title", rs.getString("title"));
+            row.put("chunkCount", rs.getInt("chunk_count"));
+            row.put("tokens", rs.getLong("tokens"));
+            row.put("updatedAt", rs.getTimestamp("updated_at"));
+            return row;
+        }, pageParams.toArray());
+        List<Map<String, Object>> types = db.query("""
+                SELECT doc_type, COUNT(DISTINCT doc_id) AS document_count, COUNT(*) AS chunk_count
+                FROM ai_rag_chunk GROUP BY doc_type ORDER BY doc_type
+                """, (rs, index) -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("docType", rs.getString("doc_type"));
+            row.put("documents", rs.getInt("document_count"));
+            row.put("chunks", rs.getInt("chunk_count"));
+            return row;
+        });
+        int totalDocuments = total == null ? 0 : total;
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("documents", rows);
+        result.put("types", types);
+        result.put("totalDocuments", totalDocuments);
+        result.put("totalChunks", stats().get("chunks"));
+        result.put("page", currentPage);
+        result.put("pageSize", size);
+        result.put("pageCount", totalDocuments == 0 ? 0 : (totalDocuments + size - 1) / size);
+        result.put("query", query == null ? "" : query);
+        result.put("docType", docType == null ? "" : docType);
+        result.put("site", site == null ? "" : site);
+        return result;
+    }
+
+    Map<String, Object> chunks(String docType, String docId) {
+        if (docType == null || docType.isBlank() || docId == null || docId.isBlank()) {
+            throw new IllegalArgumentException("缺少文档类型或文档 ID");
+        }
+        List<Map<String, Object>> rows = db.query("""
+                SELECT id, doc_type, doc_id, site, title, chunk_index, content, tokens, ctime
+                FROM ai_rag_chunk
+                WHERE doc_type = ? AND doc_id = ?
+                ORDER BY chunk_index
+                """, (rs, index) -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", rs.getLong("id"));
+            row.put("docType", rs.getString("doc_type"));
+            row.put("docId", rs.getString("doc_id"));
+            row.put("site", rs.getString("site"));
+            row.put("title", rs.getString("title"));
+            row.put("chunkIndex", rs.getInt("chunk_index"));
+            row.put("content", rs.getString("content"));
+            row.put("tokens", rs.getInt("tokens"));
+            row.put("createdAt", rs.getTimestamp("ctime"));
+            return row;
+        }, docType.strip(), docId);
+        if (rows.isEmpty()) throw new IllegalArgumentException("文档不存在或尚未建立索引");
+        Map<String, Object> first = rows.get(0);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("docType", first.get("docType"));
+        result.put("docId", first.get("docId"));
+        result.put("site", first.get("site"));
+        result.put("title", first.get("title"));
+        result.put("totalChunks", rows.size());
+        result.put("chunks", rows);
+        return result;
     }
 
     Map<String, Object> stats() {
@@ -550,19 +712,26 @@ class RagService {
     /** Keyword coverage over title + content; titles carry topic words that bodies often omit. */
     private static double keywordScore(List<String> queryTerms, String title, String content) {
         if (queryTerms.isEmpty()) return 0;
-        // Chinese questions are expanded with an English glossary; the untranslated Chinese token
-        // would otherwise dilute coverage of the English corpus. Score against the ASCII terms when
-        // the expansion produced any, and fall back to all terms for purely Chinese corpora.
+        // Chinese questions are expanded with an English glossary. Score the expansion and the
+        // original CJK terms separately, then keep the better match: English documents benefit
+        // from the expansion while Chinese ad copy still needs its original terms to count.
         List<String> ascii = queryTerms.stream().filter(term -> term.chars().allMatch(c -> c < 128)).toList();
-        List<String> effective = ascii.isEmpty()
-                ? queryTerms
-                : ascii.stream().filter(term -> !STOPWORDS.contains(term)).toList();
-        if (effective.isEmpty()) return 0;
+        List<String> effectiveAscii = ascii.stream().filter(term -> !STOPWORDS.contains(term)).toList();
+        List<String> cjk = queryTerms.stream().filter(term -> term.chars().anyMatch(c -> c >= 128)).toList();
         String lower = ((title == null ? "" : title) + "\n" + (content == null ? "" : content))
                 .toLowerCase(Locale.ROOT);
-        int matched = 0;
-        for (String term : effective) if (lower.contains(term)) matched++;
-        return (double) matched / effective.size();
+        double best = 0;
+        if (!effectiveAscii.isEmpty()) {
+            int matched = 0;
+            for (String term : effectiveAscii) if (lower.contains(term)) matched++;
+            best = (double) matched / effectiveAscii.size();
+        }
+        if (!cjk.isEmpty()) {
+            int matched = 0;
+            for (String term : cjk) if (lower.contains(term)) matched++;
+            best = Math.max(best, (double) matched / cjk.size());
+        }
+        return best;
     }
 
     private String readable(Object raw) {

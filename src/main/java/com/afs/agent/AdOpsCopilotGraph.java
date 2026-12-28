@@ -56,17 +56,20 @@ class AdOpsCopilotGraph {
     private final CmsCampaignDataService cmsData;
     private final JdbcCheckpointSaver checkpointSaver;
     private final AgentTelemetryService telemetry;
+    private final PromptRegistry prompts;
     private final CompiledGraph<CopilotGraphState> compiledGraph;
     private final String mermaidTopology;
     private final Map<String, CopilotTurnContext> activeTurns = new ConcurrentHashMap<>();
 
     AdOpsCopilotGraph(AiModelGateway gateway, ObjectMapper json, CmsCampaignDataService cmsData,
-                      JdbcCheckpointSaver checkpointSaver, AgentTelemetryService telemetry) throws Exception {
+                      JdbcCheckpointSaver checkpointSaver, AgentTelemetryService telemetry,
+                      PromptRegistry prompts) throws Exception {
         this.gateway = gateway;
         this.json = json;
         this.cmsData = cmsData;
         this.checkpointSaver = checkpointSaver;
         this.telemetry = telemetry;
+        this.prompts = prompts;
         this.compiledGraph = buildGraph();
         this.mermaidTopology = compiledGraph
                 .getGraph(GraphRepresentation.Type.MERMAID, "AFS AdOps Copilot LangGraph4j ReAct", false)
@@ -333,8 +336,9 @@ class AdOpsCopilotGraph {
     }
 
     private String copilotSystemPrompt(String boundCampaignId, String boundRunContext) {
-        StringBuilder sb = new StringBuilder("""
-                你是 AFS 商业广告投放智能副驾驶，实时连接 CMS 广告投放数据。
+        StringBuilder sb = new StringBuilder(prompts.render("copilot.system", Map.of())).append("""
+
+                当前运行环境：实时连接 CMS 广告投放数据。
 
                 你可以调用的实时数据工具：
                 - getPortfolioOverview：查看全盘花费、收入、净利、ROAS 与各平台对比

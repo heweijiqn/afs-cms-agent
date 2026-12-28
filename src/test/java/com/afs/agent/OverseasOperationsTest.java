@@ -39,7 +39,8 @@ class OverseasOperationsTest {
     @BeforeEach void reset(){
         for(String t:List.of("ad_cohort_observation","ad_fx_rate","ad_automation_claim","ad_smart_automation_rule","ad_automation_execution_log","local_api_setting","ad_experiment_observation","ad_creative_draft"))db.update("DELETE FROM "+t);
         cms=mock(CmsCampaignDataService.class);
-        service=new AdOverseasOpsService(db,json,cms,mock(AiModelGateway.class),mock(AgentTelemetryService.class),data);
+        service=new AdOverseasOpsService(db,json,cms,mock(AiModelGateway.class),mock(AgentTelemetryService.class),data,
+                new PromptRegistry(db));
     }
     String row(String campaign,int age,double revenue){return """
         {"campaignId":"%s","platform":"TikTok","cohortDate":"%s","ageDay":%d,"acquisitions":100,"spendUsd":100,"cumulativeRevenueUsd":%s,"activeUsers":40}

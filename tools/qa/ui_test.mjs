@@ -329,6 +329,115 @@ try {
   }))()`);
   check("AI page loads overview and prompts", aiOverview.metrics >= 4 && /切片/.test(aiOverview.text) && aiOverview.prompts > 0,
     JSON.stringify(aiOverview).slice(0, 220));
+  const historyPaging = await cdp.eval(`(() => ({
+    evalRows: document.querySelectorAll('#ai-eval tbody tr').length,
+    indexRows: document.querySelectorAll('#ai-queue tbody tr').length,
+    evalPager: (document.querySelector('#ai-eval [data-history-pager]')?.innerText || '').trim(),
+    indexPager: (document.querySelector('#ai-queue [data-history-pager]')?.innerText || '').trim()
+  }))()`);
+  check("eval and index histories paginate five rows at a time",
+    historyPaging.evalRows > 0 && historyPaging.evalRows <= 5 &&
+    historyPaging.indexRows > 0 && historyPaging.indexRows <= 5 &&
+    /每页 5 条/.test(historyPaging.evalPager) && /每页 5 条/.test(historyPaging.indexPager),
+    JSON.stringify(historyPaging));
+  await cdp.eval(`document.querySelector('#ai-overview [data-cache-detail]')?.click()`);
+  await waitFor(() => cdp.eval(`!!document.querySelector('#modal[open] #modal-content .ai-cache-note')`), 8000).catch(() => null);
+  const cacheDetail = await cdp.eval(`(() => ({
+    title: (document.querySelector('#modal-title')?.innerText || '').trim(),
+    text: (document.querySelector('#modal-content')?.innerText || '').slice(0, 220)
+  }))()`);
+  check("semantic cache card opens live cache status",
+    cacheDetail.title === "语义缓存" && /已启用/.test(cacheDetail.text), JSON.stringify(cacheDetail));
+  await cdp.eval(`document.querySelector('#close-modal')?.click()`);
+  await waitFor(() => cdp.eval(`!document.querySelector('#modal[open]')`), 5000).catch(() => null);
+  await cdp.eval(`document.querySelector('#ai-overview [data-latest-eval]')?.click()`);
+  await waitFor(() => cdp.eval(`!!document.querySelector('#modal[open] .ai-detail-run-meta')`), 12000).catch(() => null);
+  const latestEval = await cdp.eval(`(() => ({
+    title: (document.querySelector('#modal-title')?.innerText || '').trim(),
+    meta: (document.querySelector('#modal-content .ai-detail-run-meta')?.innerText || '').slice(0, 180)
+  }))()`);
+  check("latest eval card opens the newest eval detail",
+    /^评测运行 #\d+$/.test(latestEval.title) && latestEval.meta.length > 20, JSON.stringify(latestEval));
+  await cdp.eval(`document.querySelector('#close-modal')?.click()`);
+  await waitFor(() => cdp.eval(`!document.querySelector('#modal[open]')`), 5000).catch(() => null);
+  for (const [name, trigger, ready] of [
+    ["prompt version detail opens", "#ai-prompts .table-link", "#modal-content .ai-detail-code"],
+    ["eval run detail opens", "#ai-eval .table-link", "#modal-content .ai-detail-run-meta"],
+  ]) {
+    await cdp.eval(`document.querySelector(${JSON.stringify(trigger)})?.click()`);
+    await waitFor(() => cdp.eval(`!!document.querySelector('#modal[open]') && !!document.querySelector(${JSON.stringify(ready)})`), 12000)
+      .catch(() => null);
+    const modalDetail = await cdp.eval(`(() => ({
+      open: !!document.querySelector('#modal[open]'),
+      title: (document.querySelector('#modal-title')?.innerText || '').trim(),
+      text: (document.querySelector('#modal-content')?.innerText || '').slice(0, 220)
+    }))()`);
+    check(name, modalDetail.open && !!modalDetail.title && !!modalDetail.text, JSON.stringify(modalDetail));
+    if (name === "prompt version detail opens") {
+      await cdp.eval(`document.querySelector('#ai-prompt-edit')?.click()`);
+      await waitFor(() => cdp.eval(`!!document.querySelector('#ai-prompt-editor') && !!document.querySelector('#ai-prompt-save')`), 5000).catch(() => null);
+      const promptEditor = await cdp.eval(`(() => ({
+        open: !!document.querySelector('#ai-prompt-editor'),
+        valueLength: (document.querySelector('#ai-prompt-editor')?.value || '').length,
+        save: (document.querySelector('#ai-prompt-save')?.innerText || '').trim()
+      }))()`);
+      check("prompt editor opens with existing content",
+        promptEditor.open && promptEditor.valueLength > 20 && promptEditor.save === "发布新版本并激活",
+        JSON.stringify(promptEditor));
+    }
+    await cdp.eval(`document.querySelector('#close-modal')?.click()`);
+    await waitFor(() => cdp.eval(`!document.querySelector('#modal[open]')`), 5000).catch(() => null);
+  }
+  const queueRows = await cdp.eval(`(() => [...document.querySelectorAll('#ai-queue tbody tr')].map(row => {
+    const cells = [...row.querySelectorAll('td')];
+    return {
+      status: (cells[1]?.innerText || '').trim(),
+      action: (cells[4]?.innerText || '').trim()
+    };
+  }))()`);
+  const queueHeading = await cdp.eval(`(document.querySelector('#ai-queue')?.closest('.panel')?.querySelector('h2')?.innerText || '').trim()`);
+  check("AI queue only lists clickable vector index jobs",
+    queueHeading === "向量索引" && queueRows.length > 0 &&
+    queueRows.some(row => row.action === "查看索引") &&
+    queueRows.every(row => /^(查看索引|查看失败|查看进度|查看任务)$/.test(row.action)) &&
+    queueRows.filter(row => /失败/.test(row.status)).every(row => !/已终止/.test(row.status)),
+    JSON.stringify(queueRows.slice(0, 6)));
+  await cdp.eval(`document.querySelector('#ai-queue tbody tr.interactive-row')?.click()`);
+  await waitFor(() => cdp.eval(`
+    !!document.querySelector('#modal[open] #ai-index-results .ai-clickable-table tbody tr')
+  `), 15000).catch(() => null);
+  const queueIndex = await cdp.eval(`(() => ({
+    title: (document.querySelector('#modal-title')?.innerText || '').trim(),
+    summary: (document.querySelector('#ai-index-summary')?.innerText || '').trim()
+  }))()`);
+  check("successful vector index job opens concrete indexed documents",
+    /向量索引/.test(queueIndex.title) && /篇文档/.test(queueIndex.summary),
+    JSON.stringify(queueIndex).slice(0, 180));
+  await cdp.eval(`document.querySelector('#close-modal')?.click()`);
+  await waitFor(() => cdp.eval(`!document.querySelector('#modal[open]')`), 5000).catch(() => null);
+  await cdp.eval(`document.querySelector('#ai-overview [data-index-browse]')?.click()`);
+  await waitFor(() => cdp.eval(`
+    !!document.querySelector('#modal[open] #ai-index-results .ai-clickable-table tbody tr')
+  `), 15000).catch(() => null);
+  const indexBrowser = await cdp.eval(`(() => ({
+    summary: (document.querySelector('#ai-index-summary')?.innerText || '').trim(),
+    rows: document.querySelectorAll('#ai-index-results tbody tr').length
+  }))()`);
+  check("AI index browser lists documents and chunk counts",
+    /篇文档/.test(indexBrowser.summary) && /个切片/.test(indexBrowser.summary) && indexBrowser.rows > 0,
+    JSON.stringify(indexBrowser).slice(0, 180));
+  await cdp.eval(`document.querySelector('#ai-index-results [data-index-document]')?.click()`);
+  await waitFor(() => cdp.eval(`!!document.querySelector('#modal[open] .ai-chunk-card .ai-chunk-content')`), 12000)
+    .catch(() => null);
+  const indexChunks = await cdp.eval(`(() => ({
+    title: (document.querySelector('#modal-title')?.innerText || '').trim(),
+    chunks: document.querySelectorAll('#modal-content .ai-chunk-card').length,
+    text: (document.querySelector('#modal-content .ai-chunk-content')?.innerText || '').slice(0, 140)
+  }))()`);
+  check("AI document drill-down shows concrete chunk content",
+    indexChunks.chunks > 0 && indexChunks.text.length > 20, JSON.stringify(indexChunks).slice(0, 200));
+  await cdp.eval(`document.querySelector('#close-modal')?.click()`);
+  await waitFor(() => cdp.eval(`!document.querySelector('#modal[open]')`), 5000).catch(() => null);
   await cdp.eval(`(() => {
     const set = (el, v) => { const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); d.set.call(el, v); el.dispatchEvent(new Event('input', {bubbles:true})); };
     const q = document.querySelector('#ai-ask-form input[name=query]');
@@ -347,6 +456,27 @@ try {
   await waitFor(() => cdp.eval(`/已清空/.test(document.querySelector('#ai-action-result')?.innerText || '')`), 15000).catch(() => null);
   const aiPurge = await cdp.eval(`(document.querySelector('#ai-action-result')?.innerText || '').trim()`);
   check("AI semantic cache purge works", /已清空/.test(aiPurge), aiPurge.slice(0, 120));
+  await cdp.eval(`document.querySelector('[data-action=rebuild]').click()`);
+  await waitFor(() => cdp.eval(`
+    !document.querySelector('[data-action=rebuild]')?.disabled &&
+    /重建完成/.test(document.querySelector('#ai-action-result')?.innerText || '')
+  `), 60000).catch(() => null);
+  const aiRebuild = await cdp.eval(`(document.querySelector('#ai-action-result')?.innerText || '').trim()`);
+  check("AI index rebuild shows completion", /重建完成/.test(aiRebuild), aiRebuild.slice(0, 140));
+  check("AI rebuild result links to concrete index contents",
+    await cdp.eval(`!!document.querySelector('#ai-action-result [data-index-browse]')`));
+
+  await cdp.eval(`document.querySelector('[data-action=eval]').click()`);
+  await waitFor(() => cdp.eval(`
+    /已提交|正在后台执行/.test(document.querySelector('#ai-action-result')?.innerText || '')
+  `), 15000).catch(() => null);
+  const aiEval = await cdp.eval(`(() => ({
+    text: (document.querySelector('#ai-action-result')?.innerText || '').trim(),
+    busy: document.querySelector('[data-action=eval]')?.disabled === true,
+    actionButtonsBusy: [...document.querySelectorAll('[data-action]')].filter(b => b.disabled).length
+  }))()`);
+  check("AI eval shows queued progress immediately", /已提交|正在后台执行/.test(aiEval.text) && aiEval.actionButtonsBusy === 3,
+    JSON.stringify(aiEval).slice(0, 180));
 
   // responsive/mobile smoke
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });

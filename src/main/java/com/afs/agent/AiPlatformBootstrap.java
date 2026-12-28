@@ -38,7 +38,6 @@ class AiPlatformBootstrap implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         try {
             prompts.seedDefaults();
-            eval.seedDefaults();
             // Rebuild when the corpus changed (new articles/feedback/copy), not only when empty:
             // a stale index quietly returns chunks that no longer match the pages.
             if (rag.indexStale()) {
@@ -49,6 +48,7 @@ class AiPlatformBootstrap implements ApplicationRunner {
                 log.info("RAG index rebuilt at startup: {} chunks (corpus {})",
                         stats.get("chunks"), rag.corpusFingerprint());
             }
+            eval.seedDefaults();
         } catch (Exception failure) {
             // The console must still boot if the AI layer cannot initialise (e.g. minimal schema).
             log.warn("AI platform bootstrap skipped: {}", failure.getMessage());
@@ -61,7 +61,7 @@ class AiPlatformBootstrap implements ApplicationRunner {
         out.put("queue", jobs.stats());
         out.put("prompts", prompts.list());
         out.put("evalSuite", Map.of("name", AiEvalService.DEFAULT_SUITE, "cases", eval.caseCount(AiEvalService.DEFAULT_SUITE)));
-        out.put("evalRuns", eval.runs(5));
+        out.put("evalRuns", eval.runs(0));
         return out;
     }
 }

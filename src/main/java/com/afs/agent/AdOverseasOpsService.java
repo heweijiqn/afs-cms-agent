@@ -40,17 +40,20 @@ class AdOverseasOpsService {
     private final CmsCampaignDataService cmsData;
     private final AiModelGateway gateway;
     private final AgentTelemetryService telemetry;
+    private final PromptRegistry prompts;
 
     AdOverseasOpsService(JdbcTemplate db, ObjectMapper json,
                          CmsCampaignDataService cmsData,
                          AiModelGateway gateway,
-                         AgentTelemetryService telemetry, OverseasDataService observations) {
+                         AgentTelemetryService telemetry, OverseasDataService observations,
+                         PromptRegistry prompts) {
         this.observations = observations;
         this.db = db;
         this.json = json;
         this.cmsData = cmsData;
         this.gateway = gateway;
         this.telemetry = telemetry;
+        this.prompts = prompts;
     }
 
     // =========================================================================
@@ -221,13 +224,11 @@ class AdOverseasOpsService {
     }
 
     private Map<String, Object> auditWithLlm(String text, String platform, String country) {
-        String prompt = """
-                你是顶尖的海外数字广告政策合规官（精通 Meta Ads、Google Ads、TikTok For Business 及美国 FTC 广告真实性法规）。
-                请严谨审核以下出海广告文案在「%s」平台（目标国家「%s」）的合规风险：
+        String prompt = prompts.render("compliance.radar", Map.of(
+                "platform", platform,
+                "copy", text)) + """
                 
-                待审核文案：
-                \"\"\"%s\"\"\"
-                
+                目标国家：「%s」。
                 审核重点：
                 1. FTC 误导性宣称（如虚假的 100%% 成功率承诺、虚假限时倒计时、隐藏扣费条款）。
                 2. Meta 政策红线（针对个人身体特征/生理缺陷/财务困境的歧视性或侵犯隐私质问，如 Are you broke? Are you fat?）。
@@ -243,7 +244,7 @@ class AdOverseasOpsService {
                   "aiRevisionSuggestion": "修改后的安全且保留高转化力的建议文案"
                 }
                 （其中 riskScore 取 0-100 整数；riskLevel 只能是 COMPLIANT [85-100]、WARNING [60-84] 或 VIOLATION [<60]）
-                """.formatted(platform, country, text);
+                """.formatted(country);
 
         String raw = callLlm("compliance_radar_agent", prompt);
         if (raw == null || raw.isBlank()) return null;

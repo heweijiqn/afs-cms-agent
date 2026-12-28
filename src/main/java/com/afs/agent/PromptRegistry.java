@@ -1,12 +1,15 @@
 package com.afs.agent;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Versioned prompt registry.
@@ -16,7 +19,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * exactly one active version. Callers render the active version with named variables, and the
  * eval harness always records which version produced a score.
  */
-@Profile("local-cms")
+@Component
 class PromptRegistry {
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([a-zA-Z0-9_.]+)\\s*}}");
 
@@ -33,12 +36,19 @@ class PromptRegistry {
             Integer exists = db.queryForObject(
                     "SELECT COUNT(*) FROM ai_prompt_template WHERE prompt_key = ? AND version = ?",
                     Integer.class, prompt.key(), prompt.version());
-            if (exists != null && exists > 0) continue;
+            String note = usageNote(prompt.key());
+            if (exists != null && exists > 0) {
+                db.update("""
+                        UPDATE ai_prompt_template SET note = ?
+                        WHERE prompt_key = ? AND version = ? AND note = 'seeded'
+                        """, note, prompt.key(), prompt.version());
+                continue;
+            }
             db.update("""
                     INSERT INTO ai_prompt_template (prompt_key, version, role, content, variables, active, note)
                     VALUES (?, ?, ?, ?, ?, 1, ?)
                     """, prompt.key(), prompt.version(), prompt.role(), prompt.content(),
-                    prompt.variables(), "seeded");
+                    prompt.variables(), note);
             // Only the newest seeded version stays active.
             db.update("""
                     UPDATE ai_prompt_template SET active = CASE WHEN version = ? THEN 1 ELSE 0 END
@@ -63,12 +73,23 @@ class PromptRegistry {
     }
 
     Prompt active(String key) {
-        var rows = db.query("""
-                SELECT prompt_key, version, role, content, variables FROM ai_prompt_template
-                WHERE prompt_key = ? AND active = 1 ORDER BY version DESC LIMIT 1
-                """, (rs, index) -> new Prompt(rs.getString(1), rs.getInt(2), rs.getString(3),
-                rs.getString(4), rs.getString(5)), key);
-        return rows.isEmpty() ? null : rows.get(0);
+        try {
+            var rows = db.query("""
+                    SELECT prompt_key, version, role, content, variables FROM ai_prompt_template
+                    WHERE prompt_key = ? AND active = 1 ORDER BY version DESC LIMIT 1
+                    """, (rs, index) -> new Prompt(rs.getString(1), rs.getInt(2), rs.getString(3),
+                            rs.getString(4), rs.getString(5)), key);
+            return rows.isEmpty() ? fallback(key) : rows.get(0);
+        } catch (Exception missingTable) {
+            return fallback(key);
+        }
+    }
+
+    private static Prompt fallback(String key) {
+        return defaults().stream()
+                .filter(prompt -> prompt.key().equals(key))
+                .max(java.util.Comparator.comparingInt(Prompt::version))
+                .orElse(null);
     }
 
     List<Map<String, Object>> list() {
@@ -88,6 +109,26 @@ class PromptRegistry {
         });
     }
 
+    Map<String, Object> detail(String key, int version) {
+        List<Map<String, Object>> rows = db.query("""
+                SELECT prompt_key, version, role, content, variables, active, note, ctime
+                FROM ai_prompt_template WHERE prompt_key = ? AND version = ?
+                """, (rs, index) -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("key", rs.getString("prompt_key"));
+            row.put("version", rs.getInt("version"));
+            row.put("role", rs.getString("role"));
+            row.put("content", rs.getString("content"));
+            row.put("variables", rs.getString("variables"));
+            row.put("active", rs.getInt("active") == 1);
+            row.put("note", rs.getString("note"));
+            row.put("createdAt", rs.getTimestamp("ctime"));
+            return row;
+        }, key, version);
+        if (rows.isEmpty()) throw new IllegalArgumentException("提示词版本不存在：" + key + " v" + version);
+        return rows.get(0);
+    }
+
     Map<String, Object> activate(String key, int version) {
         Integer exists = db.queryForObject(
                 "SELECT COUNT(*) FROM ai_prompt_template WHERE prompt_key = ? AND version = ?",
@@ -98,9 +139,67 @@ class PromptRegistry {
         return Map.of("key", key, "activeVersion", version);
     }
 
+    /** Editing is append-only: the previous version remains available for rollback. */
+    @Transactional
+    Map<String, Object> createRevision(String key, int basedOnVersion, String newContent) {
+        if (newContent == null || newContent.isBlank()) {
+            throw new IllegalArgumentException("提示词正文不能为空");
+        }
+        String content = newContent.strip();
+        if (content.length() > 20_000) {
+            throw new IllegalArgumentException("提示词正文不能超过 20000 个字符");
+        }
+        Map<String, Object> source = detail(key, basedOnVersion);
+        String variables = source.get("variables") == null ? "" : String.valueOf(source.get("variables"));
+        validatePlaceholders(content, variables);
+        Long nextVersion = db.queryForObject(
+                "SELECT COALESCE(MAX(version), 0) + 1 FROM ai_prompt_template WHERE prompt_key = ?",
+                Long.class, key);
+        if (nextVersion == null) throw new IllegalStateException("无法生成提示词版本号");
+        String role = String.valueOf(source.getOrDefault("role", "user"));
+        String note = String.valueOf(source.getOrDefault("note", usageNote(key)));
+        db.update("""
+                INSERT INTO ai_prompt_template (prompt_key, version, role, content, variables, active, note)
+                VALUES (?, ?, ?, ?, ?, 0, ?)
+                """, key, nextVersion.intValue(), role, content, variables, note);
+        activate(key, nextVersion.intValue());
+        return detail(key, nextVersion.intValue());
+    }
+
+    private static void validatePlaceholders(String content, String variables) {
+        Set<String> expected = new LinkedHashSet<>();
+        for (String variable : variables == null ? new String[0] : variables.split(",")) {
+            String value = variable.strip();
+            if (!value.isEmpty()) expected.add(value);
+        }
+        Set<String> actual = new LinkedHashSet<>();
+        Matcher matcher = PLACEHOLDER.matcher(content);
+        while (matcher.find()) actual.add(matcher.group(1));
+        if (!actual.equals(expected)) {
+            String required = expected.isEmpty() ? "无" : String.join("、", expected.stream()
+                    .map(value -> "{{" + value + "}}").toList());
+            String present = actual.isEmpty() ? "无" : String.join("、", actual.stream()
+                    .map(value -> "{{" + value + "}}").toList());
+            throw new IllegalArgumentException(
+                    "变量占位符必须与当前版本一致，要求的变量：" + required + "；当前正文变量：" + present);
+        }
+    }
+
     int activeVersion(String key) {
         Prompt prompt = active(key);
         return prompt == null ? 0 : prompt.version();
+    }
+
+    private static String usageNote(String key) {
+        return switch (key) {
+            case "anomaly.scan" -> "已接入：异常巡检深度解读";
+            case "compliance.radar" -> "已接入：海外广告合规审核";
+            case "copilot.system" -> "已接入：投放 Copilot";
+            case "creative.lab" -> "已接入：广告创意生成";
+            case "rag.answer" -> "已接入：知识库提问";
+            case "rag.answer.strict" -> "已接入：RAG 评测严格回答";
+            default -> "已接入：AI 平台";
+        };
     }
 
     private static List<Prompt> defaults() {

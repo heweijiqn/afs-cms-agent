@@ -3,6 +3,7 @@ package com.afs.agent;
 import com.afs.controller.filter.RootAuth;
 import java.util.List;
 import java.util.Map;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -10,6 +11,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.context.annotation.Profile;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Console/API surface for the AI platform layer: retrieval, prompt versions, eval runs,
@@ -37,7 +39,7 @@ class AiPlatformController {
     }
 
     @GetMapping("/platform/overview")
-    Map<String, Object> overview(@RequestParam(defaultValue = "5") int runs) {
+    Map<String, Object> overview(@RequestParam(defaultValue = "0") int runs) {
         Map<String, Object> out = bootstrap.overview();
         out.put("cache", cache.stats());
         out.put("evalRuns", eval.runs(runs));
@@ -73,6 +75,20 @@ class AiPlatformController {
                 "promptVersion", response.promptVersion());
     }
 
+    @GetMapping("/rag/documents")
+    Map<String, Object> ragDocuments(@RequestParam(required = false) String query,
+                                     @RequestParam(required = false) String docType,
+                                     @RequestParam(required = false) String site,
+                                     @RequestParam(defaultValue = "1") int page,
+                                     @RequestParam(defaultValue = "20") int pageSize) {
+        return rag.documents(query, docType, site, page, pageSize);
+    }
+
+    @GetMapping("/rag/chunks")
+    Map<String, Object> ragChunks(@RequestParam String docType, @RequestParam String docId) {
+        return rag.chunks(docType, docId);
+    }
+
     @RootAuth
     @PostMapping("/cache/purge")
     Map<String, Object> purgeCache() {
@@ -99,6 +115,10 @@ class AiPlatformController {
     Map<String, Object> runEval(@RequestBody(required = false) Map<String, Object> body) {
         String suite = body == null || body.get("suite") == null
                 ? AiEvalService.DEFAULT_SUITE : String.valueOf(body.get("suite"));
+        if (body != null && Boolean.TRUE.equals(body.get("queued"))) {
+            return Map.of("mode", "queued", "job",
+                    jobs.enqueue("eval.run", Map.of("suite", suite), null));
+        }
         return eval.run(suite);
     }
 
@@ -107,9 +127,20 @@ class AiPlatformController {
         return eval.runs(limit);
     }
 
+    @GetMapping("/eval/runs/{id}")
+    Map<String, Object> evalRunDetail(@org.springframework.web.bind.annotation.PathVariable long id) {
+        return eval.runDetail(id);
+    }
+
     @GetMapping("/prompts")
     List<Map<String, Object>> promptList() {
         return prompts.list();
+    }
+
+    @GetMapping("/prompts/{key}/{version}")
+    Map<String, Object> promptDetail(@org.springframework.web.bind.annotation.PathVariable String key,
+                                     @org.springframework.web.bind.annotation.PathVariable int version) {
+        return prompts.detail(key, version);
     }
 
     @RootAuth
@@ -118,6 +149,26 @@ class AiPlatformController {
         String key = String.valueOf(body.get("key"));
         int version = ((Number) body.get("version")).intValue();
         return prompts.activate(key, version);
+    }
+
+    @RootAuth
+    @PostMapping("/prompts/{key}/{version}/revisions")
+    Map<String, Object> createPromptRevision(
+            @org.springframework.web.bind.annotation.PathVariable String key,
+            @org.springframework.web.bind.annotation.PathVariable int version,
+            @RequestBody Map<String, Object> body) {
+        Object content = body == null ? null : body.get("content");
+        try {
+            return prompts.createRevision(key, version, content == null ? null : String.valueOf(content));
+        } catch (IllegalArgumentException error) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, error.getMessage(), error);
+        }
+    }
+
+    @RootAuth
+    @PostMapping("/jobs/{id}/retry")
+    Map<String, Object> retryJob(@org.springframework.web.bind.annotation.PathVariable long id) {
+        return jobs.retry(id);
     }
 
     record RetrievalQuery(String query, String site, Integer topK) {}

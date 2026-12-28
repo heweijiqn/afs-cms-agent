@@ -35,11 +35,32 @@ class AiJobQueue {
         this.rag = rag;
         this.eval = eval;
         this.cache = cache;
+        recoverInterrupted();
         startWorkerLoop();
+    }
+
+    /** A local workspace has one worker process, so RUNNING rows at boot belong to a dead JVM. */
+    private void recoverInterrupted() {
+        Timestamp now = Timestamp.from(Instant.now());
+        int recovered = db.update("""
+                UPDATE ai_job
+                SET status = CASE WHEN attempts >= max_attempts THEN 'DEAD' ELSE 'QUEUED' END,
+                    locked_by = NULL,
+                    last_error = CASE WHEN attempts >= max_attempts
+                        THEN '服务重启时任务中断，且已达到最大重试次数'
+                        ELSE '服务重启导致任务中断，已自动重新排队' END,
+                    run_after = ?,
+                    utime = ?
+                WHERE status = 'RUNNING'
+                """, now, now);
+        if (recovered > 0) {
+            log.warn("Recovered {} interrupted AI job(s) after restart", recovered);
+        }
     }
 
     Map<String, Object> enqueue(String type, Map<String, Object> payload, String idempotencyKey) {
         String body = payload == null || payload.isEmpty() ? "{}" : toJson(payload);
+        Timestamp now = Timestamp.from(Instant.now());
         if (idempotencyKey != null && !idempotencyKey.isBlank()) {
             Integer exists = db.queryForObject("SELECT COUNT(*) FROM ai_job WHERE idempotency_key = ?",
                     Integer.class, idempotencyKey);
@@ -50,9 +71,10 @@ class AiJobQueue {
             }
         }
         db.update("""
-                INSERT INTO ai_job (job_type, payload, idempotency_key, status, max_attempts, run_after)
-                VALUES (?, ?, ?, 'QUEUED', ?, ?)
-                """, type, body, idempotencyKey, MAX_ATTEMPTS, Timestamp.from(Instant.now()));
+                INSERT INTO ai_job
+                    (job_type, payload, idempotency_key, status, max_attempts, run_after, ctime, utime)
+                VALUES (?, ?, ?, 'QUEUED', ?, ?, ?, ?)
+                """, type, body, idempotencyKey, MAX_ATTEMPTS, now, now, now);
         Long id = db.queryForObject("SELECT MAX(id) FROM ai_job WHERE job_type = ?", Long.class, type);
         return Map.of("id", id, "deduplicated", false);
     }
@@ -133,6 +155,17 @@ class AiJobQueue {
         }
     }
 
+    Map<String, Object> retry(long id) {
+        Timestamp now = Timestamp.from(Instant.now());
+        int updated = db.update("""
+                UPDATE ai_job SET status = 'QUEUED', attempts = 0, locked_by = NULL,
+                       last_error = NULL, run_after = ?, utime = ?
+                WHERE id = ? AND status IN ('FAILED', 'DEAD')
+                """, now, now, id);
+        if (updated == 0) throw new IllegalArgumentException("只有失败或已终止的任务可以重试");
+        return Map.of("id", id, "status", "QUEUED");
+    }
+
     private void execute(String type, String payload) {
         switch (type) {
             case "rag.rebuild" -> rag.rebuildIndex();
@@ -157,12 +190,29 @@ class AiJobQueue {
         for (String status : new String[]{"QUEUED", "RUNNING", "SUCCEEDED", "DEAD"}) {
             Integer count = db.queryForObject("SELECT COUNT(*) FROM ai_job WHERE status = ?", Integer.class, status);
             stats.put(status.toLowerCase(), count == null ? 0 : count);
+            Integer indexCount = db.queryForObject("""
+                    SELECT COUNT(*) FROM ai_job WHERE job_type = 'rag.rebuild' AND status = ?
+                    """, Integer.class, status);
+            String indexKey = switch (status) {
+                case "QUEUED" -> "indexQueued";
+                case "RUNNING" -> "indexRunning";
+                case "SUCCEEDED" -> "indexSucceeded";
+                default -> "indexDead";
+            };
+            stats.put(indexKey, indexCount == null ? 0 : indexCount);
         }
         Integer total = db.queryForObject("SELECT COUNT(*) FROM ai_job", Integer.class);
         stats.put("total", total == null ? 0 : total);
         stats.put("recent", db.queryForList("""
-                SELECT id, job_type, status, attempts, last_error, ctime, utime FROM ai_job
+                SELECT id, job_type, status, attempts, max_attempts, payload, last_error, ctime, utime
+                FROM ai_job
                 ORDER BY id DESC LIMIT 10
+                """));
+        stats.put("indexJobs", db.queryForList("""
+                SELECT id, job_type, status, attempts, max_attempts, payload, last_error, ctime, utime
+                FROM ai_job
+                WHERE job_type = 'rag.rebuild'
+                ORDER BY id DESC
                 """));
         return stats;
     }
