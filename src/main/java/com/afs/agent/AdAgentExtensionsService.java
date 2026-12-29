@@ -9,6 +9,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -21,7 +22,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -40,6 +44,10 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 class AdAgentExtensionsService {
 
+    private static final Logger log = LoggerFactory.getLogger(AdAgentExtensionsService.class);
+    /** Hard cap on how much of a webhook response we will read; the body is never returned to callers. */
+    private static final int MAX_WEBHOOK_RESPONSE_BYTES = 512;
+
     private final JdbcTemplate db;
     private final OverseasEvidenceService evidence;
     private final ObjectMapper json;
@@ -49,8 +57,11 @@ class AdAgentExtensionsService {
     private final AgentTelemetryService telemetry;
     private final OptimizationWorkflow workflow;
     private final PromptRegistry prompts;
+    private final WebhookUrlGuard webhookGuard;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
+            // SSRF: never follow redirects to a host that was not in the allowlist.
+            .followRedirects(HttpClient.Redirect.NEVER)
             .build();
 
     AdAgentExtensionsService(JdbcTemplate db, ObjectMapper json,
@@ -58,7 +69,8 @@ class AdAgentExtensionsService {
                              AdOpsInsightsService opsInsights,
                              AiModelGateway gateway,
                              AgentTelemetryService telemetry, OverseasEvidenceService evidence,
-                             OptimizationWorkflow workflow, PromptRegistry prompts) {
+                             OptimizationWorkflow workflow, PromptRegistry prompts,
+                             WebhookUrlGuard webhookGuard) {
         this.evidence = evidence;
         this.db = db;
         this.json = json;
@@ -68,6 +80,7 @@ class AdAgentExtensionsService {
         this.telemetry = telemetry;
         this.workflow = workflow;
         this.prompts = prompts;
+        this.webhookGuard = webhookGuard;
     }
 
     // =========================================================================
@@ -84,46 +97,62 @@ class AdAgentExtensionsService {
             return result;
         }
         String url = webhookUrl.strip();
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            result.put("sent", false);
-            result.put("status", "INVALID_URL");
-            result.put("detail", "Webhook 地址必须以 http:// 或 https:// 开头");
-            return result;
-        }
         if (isPlaceholderWebhook(url)) {
             result.put("sent", false);
             result.put("status", "PLACEHOLDER_URL");
             result.put("detail", "当前为占位地址，请编辑规则替换为真实的飞书 / 钉钉 / 企业微信机器人 Webhook 地址后再发送验证");
             return result;
         }
+        URI target;
+        try {
+            // Allowlisted bot host + public-IP DNS check, repeated right before the request.
+            target = webhookGuard.validate(url);
+        } catch (IllegalArgumentException blocked) {
+            result.put("sent", false);
+            result.put("httpStatus", 0);
+            result.put("status", "BLOCKED_URL");
+            result.put("detail", blocked.getMessage());
+            return result;
+        }
 
         long start = System.currentTimeMillis();
         try {
             String payload = buildWebhookPayload(channel, title, markdownBody);
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+            HttpRequest req = HttpRequest.newBuilder(target)
                     .timeout(Duration.ofSeconds(6))
                     .header("Content-Type", "application/json; charset=UTF-8")
                     .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
                     .build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<InputStream> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            // Read at most a small bounded chunk (never exposed to the caller); close promptly so a
+            // hostile/huge response cannot exhaust memory or keep the connection busy.
+            try (InputStream body = resp.body()) {
+                if (body != null) body.readNBytes(MAX_WEBHOOK_RESPONSE_BYTES);
+            }
             long latency = System.currentTimeMillis() - start;
-            boolean ok = resp.statusCode() >= 200 && resp.statusCode() < 300;
-            String snippet = resp.body() == null ? "" : resp.body().replaceAll("\\s+", " ");
-            if (snippet.length() > 160) snippet = snippet.substring(0, 160) + "...";
-
+            int code = resp.statusCode();
+            boolean ok = code >= 200 && code < 300;
             result.put("sent", ok);
-            result.put("httpStatus", resp.statusCode());
+            result.put("httpStatus", code);
             result.put("latencyMs", latency);
-            result.put("status", ok ? "DELIVERED" : "HTTP_" + resp.statusCode());
-            result.put("detail", ok ? ("推送成功（HTTP " + resp.statusCode() + " · " + latency + "ms）") : ("推送失败（HTTP " + resp.statusCode() + "）：" + snippet));
+            result.put("status", ok ? "DELIVERED" : "HTTP_" + code);
+            if (ok) {
+                result.put("detail", "推送成功（HTTP " + code + " · " + latency + "ms）");
+            } else if (code >= 300 && code < 400) {
+                result.put("detail", "推送失败（HTTP " + code + "）：Webhook 重定向已被禁止，请直接配置最终地址");
+            } else {
+                result.put("detail", "推送失败（HTTP " + code + "），请检查机器人配置、签名密钥或访问令牌");
+            }
             return result;
         } catch (Exception ex) {
             long latency = System.currentTimeMillis() - start;
+            log.warn("Webhook delivery failed: {}", ex.getClass().getSimpleName());
             result.put("sent", false);
             result.put("httpStatus", 0);
             result.put("latencyMs", latency);
             result.put("status", "NETWORK_ERROR");
-            result.put("detail", "网络请求失败：" + ex.getMessage());
+            // Do not echo exception messages: they can include local addresses or HTML bodies.
+            result.put("detail", "网络请求失败，请检查 Webhook 地址与网络连通性");
             return result;
         }
     }
@@ -224,7 +253,17 @@ class AdAgentExtensionsService {
         int safeInterval = Math.max(15, Math.min(intervalMinutes, 1440));
         int safeHour = Math.max(0, Math.min(dailyBriefHour, 23));
         String safeChan = channel == null || channel.isBlank() ? "FEISHU" : channel.strip().toUpperCase(Locale.ROOT);
+        if (!Set.of("FEISHU", "DINGTALK", "WECOM", "WEBHOOK").contains(safeChan)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的推送通道");
+        }
         String safeUrl = webhookUrl == null ? "" : webhookUrl.strip();
+        if (!safeUrl.isEmpty()) {
+            try {
+                webhookGuard.validateForStorage(safeUrl);
+            } catch (IllegalArgumentException blocked) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, blocked.getMessage());
+            }
+        }
         db.update("""
                 UPDATE ad_patrol_schedule
                 SET enabled=?, interval_minutes=?, daily_brief_hour=?, channel=?, webhook_url=?, auto_propose=?, updated_by=?, updated_at=CURRENT_TIMESTAMP

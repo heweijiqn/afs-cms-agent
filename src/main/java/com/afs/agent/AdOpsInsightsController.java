@@ -1,5 +1,8 @@
 package com.afs.agent;
 
+import com.afs.controller.filter.KiwiContext;
+import com.afs.controller.filter.RootAuth;
+import com.afs.dao.model.User;
 import java.math.BigDecimal;
 import java.security.Principal;
 import java.util.List;
@@ -30,9 +33,18 @@ class AdOpsInsightsController {
 
     @GetMapping("/alerts/rules")
     List<Map<String, Object>> alertRules() {
-        return service.listAlertRules();
+        List<Map<String, Object>> rules = service.listAlertRules();
+        if (!isRootUser()) {
+            for (Map<String, Object> rule : rules) {
+                Object url = rule.get("webhookUrl");
+                if (url != null) rule.put("webhookUrl", WebhookUrlGuard.maskForDisplay(String.valueOf(url)));
+            }
+        }
+        return rules;
     }
 
+    /** Webhook configuration is an outbound-request capability: keep it admin-only (SEC-01). */
+    @RootAuth
     @PostMapping("/alerts/rules")
     Map<String, Object> saveAlertRule(@RequestBody AlertRulePayload body,
                                       @RequestHeader(value = "x-user-name", required = false) String headerUser,
@@ -44,6 +56,7 @@ class AdOpsInsightsController {
                 actor(principal, headerUser));
     }
 
+    @RootAuth
     @PostMapping("/alerts/rules/{id}/delete")
     Map<String, Object> deleteAlertRule(@PathVariable long id) {
         service.deleteAlertRule(id);
@@ -103,6 +116,11 @@ class AdOpsInsightsController {
 
     private static String actor(Principal principal, String headerUser) {
         return com.afs.utils.Actors.name(principal);
+    }
+
+    private static boolean isRootUser() {
+        KiwiContext.Context context = KiwiContext.getContext();
+        return context != null && context.getUser() != null && context.getUser().getRoot() == User.RootUser;
     }
 
     record AlertRulePayload(Long id, String name, String metric, String operator,

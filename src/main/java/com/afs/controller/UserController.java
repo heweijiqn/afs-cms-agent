@@ -14,10 +14,15 @@ import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseCookie;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.util.CollectionUtils;
 import org.springframework.web.bind.annotation.*;
 
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+import java.time.Duration;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -71,7 +76,9 @@ public class UserController {
      * hash and returns a short-lived random token used solely for request signing.
      */
     @PostMapping("/user/login")
-    public ResponseUtils.Result passwordLogin(@RequestBody LoginBody body) {
+    public ResponseUtils.Result passwordLogin(@RequestBody LoginBody body,
+                                              HttpServletRequest request,
+                                              HttpServletResponse response) {
         String userName = body.getName() == null ? "" : body.getName().strip();
         String password = body.getPassword() == null ? "" : body.getPassword();
         User user = userMapper.get(userName);
@@ -87,14 +94,23 @@ public class UserController {
             // Keep login resilient across minimal test schemas.
         }
         Map<String, Object> profile = buildProfileMap(user);
-        profile.put("sessionToken", sessionTokens.issue(userName));
+        String sessionToken = sessionTokens.issue(userName);
+        profile.put("sessionToken", sessionToken);
+        // The token is returned for API/QA clients that sign requests themselves; browsers ignore
+        // it and rely on the HttpOnly cookie set below (SEC-03).
+        writeSessionCookie(response, sessionToken);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         return ResponseUtils.result(profile);
     }
 
     @PostMapping("/user/logout")
     public ResponseUtils.Result logout(
-            @RequestHeader(value = SessionTokenService.HEADER_SESSION, required = false) String sessionToken) {
+            @RequestHeader(value = SessionTokenService.HEADER_SESSION, required = false) String sessionToken,
+            @CookieValue(value = SessionTokenService.COOKIE_SESSION, required = false) String cookieToken,
+            HttpServletResponse response) {
         sessionTokens.revoke(sessionToken);
+        sessionTokens.revoke(cookieToken);
+        clearSessionCookie(response);
         return ResponseUtils.ok();
     }
 
@@ -152,7 +168,8 @@ public class UserController {
 
     @PostMapping("/user/password")
     public ResponseUtils.Result updatePassword(@RequestHeader(Consts.HeaderUserName) String userName,
-                                               @RequestBody PasswordUpdateBody body) {
+                                               @RequestBody PasswordUpdateBody body,
+                                               HttpServletResponse response) {
         User current = userMapper.get(userName);
         if (current == null) {
             return ResponseUtils.error(404, "未找到当前登录账号");
@@ -167,7 +184,30 @@ public class UserController {
         }
         userMapper.updatePassword(userName, passwordService.encode(newPwd));
         sessionTokens.revokeUser(userName);
+        clearSessionCookie(response);
         return ResponseUtils.result(Map.of("updated", true));
+    }
+
+    private static void writeSessionCookie(HttpServletResponse response, String token) {
+        ResponseCookie cookie = ResponseCookie.from(SessionTokenService.COOKIE_SESSION, token)
+                .httpOnly(true)
+                .secure(true)
+                .sameSite("Strict")
+                .path("/")
+                .maxAge(Duration.ofHours(12))
+                .build();
+        response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
+    }
+
+    private static void clearSessionCookie(HttpServletResponse response) {
+        ResponseCookie cookie = ResponseCookie.from(SessionTokenService.COOKIE_SESSION, "")
+                .httpOnly(true)
+                .secure(true)
+                .sameSite("Strict")
+                .path("/")
+                .maxAge(Duration.ZERO)
+                .build();
+        response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
     }
 
     @RootAuth

@@ -14,7 +14,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }
   const [name, setName] = useState<string>("");
   const [secret, setSecret] = useState<string>("");
   const [showSecret, setShowSecret] = useState<boolean>(false);
-  const [persistSession, setPersistSession] = useState<boolean>(true);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>("");
 
@@ -34,10 +33,11 @@ export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }
     try {
       let user: unknown = null;
       if (simulated) {
-        setCredentials(trimmed, secret.trim(), persistSession);
+        // Simulation/Basic-auth keeps the secret in memory only; it is never persisted.
+        setCredentials(trimmed, secret.trim());
         user = await request("/cms/agent/runs");
       } else {
-        user = await loginWithPassword(trimmed, secret.trim(), persistSession);
+        user = await loginWithPassword(trimmed, secret.trim());
       }
       setSecret("");
       await onAuthenticated(simulated ? null : (user as UserAccount));
@@ -171,14 +171,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }
                   </div>
                 </label>
 
-                <label className="login-remember">
-                  <input
-                    type="checkbox"
-                    checked={persistSession}
-                    onChange={e => setPersistSession(e.target.checked)}
-                  />
-                  <span>保持当前浏览器会话登录（刷新页面无需重复输入密码）</span>
-                </label>
+                <p className="sub login-session-note">
+                  登录后由 HttpOnly + SameSite 会话 Cookie 保持登录状态（12 小时内刷新页面无需重新输入密码），浏览器脚本无法读取会话令牌。
+                </p>
 
                 <div id="login-error" role="alert">
                   {errorMessage && <div className="alert error">{errorMessage}</div>}

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AvatarColor, BootstrapContext, UserAccount } from "../types/cms";
-import { accountName, request, setCredentials } from "../modules/api";
+import { accountName, request } from "../modules/api";
 import { toast } from "../modules/ui";
 
 interface ProfilePageProps {
@@ -212,11 +212,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           newPassword: newPassword.trim()
         }
       });
-      setCredentials(activeLogin, newPassword.trim(), true);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      toast("登录密码修改成功，当前会话已自动更新");
+      toast("登录密码修改成功，请使用新密码重新登录");
+      // The server revoked all sessions and cleared the HttpOnly cookie when the password changed.
+      onLogout();
     } catch (err) {
       toast(err instanceof Error ? err.message : "修改密码失败");
     } finally {

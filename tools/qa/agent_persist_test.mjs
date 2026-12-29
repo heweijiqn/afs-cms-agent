@@ -32,11 +32,11 @@ try {
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
   await cdp.send("Page.navigate", { url: `${BASE}/console` });
   await waitFor(() => cdp.eval("document.readyState === 'complete'"));
-  await waitFor(() => cdp.eval("!!document.querySelector('#login-screen, #workspace')"), 20000);
+  await waitFor(() => cdp.eval("!!document.querySelector('#login-screen') || !!document.querySelector('#main .page-head')"), 25000);
   if (await cdp.eval("!!document.querySelector('#login-screen')")) {
     await cdp.eval(`(() => { const set = (el, v) => { const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); d.set.call(el, v); el.dispatchEvent(new Event('input', {bubbles:true})); };
       set(document.querySelector('input[name=name]'), 'local-admin'); set(document.querySelector('input[name=secret]'), ${JSON.stringify(KEY)}); document.querySelector('.login-form').requestSubmit(); })()`);
-    await waitFor(() => cdp.eval("!!document.querySelector('#workspace.shell') && !document.querySelector('#login-screen')"), 25000);
+    await waitFor(() => cdp.eval("!!document.querySelector('#workspace.shell') && !document.querySelector('#login-screen') && !!document.querySelector('#main .page-head')"), 25000);
     await sleep(1000);
   }
   const goto = async (hash, wait = 1400) => { await cdp.eval(`location.hash = ${JSON.stringify(hash)}`); await sleep(wait); };

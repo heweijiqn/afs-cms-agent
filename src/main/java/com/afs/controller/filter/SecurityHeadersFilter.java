@@ -17,10 +17,15 @@ import java.io.IOException;
 public class SecurityHeadersFilter extends OncePerRequestFilter {
     private static final String CSP = "default-src 'self'; "
             + "script-src 'self'; "
+            + "script-src-attr 'none'; "
             + "style-src 'self' 'unsafe-inline'; "
             + "img-src 'self' data: blob:; "
             + "font-src 'self' data:; "
+            + "media-src 'self'; "
             + "connect-src 'self'; "
+            + "frame-src 'none'; "
+            + "worker-src 'none'; "
+            + "manifest-src 'self'; "
             + "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
     /** Swagger UI 生成了内联初始化脚本与内联样式，同一个 CSP 会把它挡成白屏。 */
     private static final String DOCS_CSP = "default-src 'self'; "
@@ -28,7 +33,11 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
             + "style-src 'self' 'unsafe-inline'; "
             + "img-src 'self' data: blob:; "
             + "font-src 'self' data:; "
+            + "media-src 'self'; "
             + "connect-src 'self'; "
+            + "frame-src 'none'; "
+            + "worker-src 'none'; "
+            + "manifest-src 'self'; "
             + "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
     @Override
@@ -41,6 +50,11 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
         response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
         response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
         String path = request.getRequestURI();
+        if (path != null && (path.startsWith("/cms/user/login") || path.startsWith("/cms/user/password")
+                || path.startsWith("/cms/user/profile"))) {
+            response.setHeader("Cache-Control", "no-store");
+            response.setHeader("Pragma", "no-cache");
+        }
         if ("/".equals(path) || "/index.html".equals(path)
                 || "/console".equals(path) || "/console/".equals(path)) {
             response.setHeader("Cache-Control", "no-store");

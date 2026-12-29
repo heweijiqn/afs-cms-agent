@@ -1,11 +1,14 @@
 package com.afs.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.ChatMessage;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.*;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.*;
 import org.springframework.core.io.ClassPathResource;
@@ -132,5 +135,75 @@ class OverseasOperationsTest {
     @Test void deletingAllRulesDoesNotRecreateDefaults(){
         for(var rule:service.listAutomationRules())service.deleteAutomationRule(((Number)rule.get("id")).longValue());
         assertThat(service.listAutomationRules()).isEmpty();
+    }
+
+    private AdOverseasOpsService llmService(AiModelGateway gateway) {
+        return new AdOverseasOpsService(db, json, cms, gateway, mock(AgentTelemetryService.class), data, new PromptRegistry(db));
+    }
+
+    private AiModelGateway configuredGateway(String reply) throws Exception {
+        AiModelGateway gateway = mock(AiModelGateway.class);
+        var resolved = new AiModelGateway.ResolvedModel("http://127.0.0.1:1/v1", "test-key", "mock-model", "", 0.2, "TEST", null);
+        when(gateway.isConfigured()).thenReturn(true);
+        when(gateway.resolve()).thenReturn(resolved);
+        when(gateway.chat(eq(resolved), anyList(), anyList())).thenAnswer(invocation ->
+                new AiModelGateway.ChatCallResult(AiMessage.from(reply), "mock-model", "TEST", 1, 1, 2, 1, false));
+        return gateway;
+    }
+
+    @Test void localizationLlmUsesSeparatedMessagesAndRedactsSensitiveTopic() throws Exception {
+        String reply = "[{\"headline\":\"Sichere Solaranlage\",\"hook\":\"Unabhaengig Strom erzeugen\","
+                + "\"body\":\"TÜV-zertifiziert und transparent kalkuliert.\",\"cta\":\"Jetzt beraten lassen\"}]";
+        AiModelGateway gateway = configuredGateway(reply);
+        var llm = llmService(gateway);
+        var result = llm.generateLocalizedCreatives("c-1",
+                "Solar für alice@example.com +86 138-0013-8000 sk-abcdefgh12345678",
+                "DE", "de-DE", "Google", "alice");
+        assertThat((Integer) result.get("count")).isEqualTo(1);
+        assertThat(result.get("country")).isEqualTo("DE");
+        assertThat(result.get("platform")).isEqualTo("Google");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<ChatMessage>> captor = ArgumentCaptor.forClass(List.class);
+        verify(gateway).chat(any(), captor.capture(), anyList());
+        List<ChatMessage> messages = captor.getValue();
+        assertThat(messages).hasSize(2);
+        String system = String.valueOf(messages.get(0));
+        String user = String.valueOf(messages.get(1));
+        // User data must not be concatenated into the system instruction message.
+        assertThat(system).doesNotContain("alice@example.com").doesNotContain("138-0013-8000")
+                .doesNotContain("sk-abcdefgh12345678").doesNotContain("Solar für");
+        // The user message is the data envelope and contains only redacted values.
+        assertThat(user).contains("[EMAIL_REDACTED]").contains("[PHONE_REDACTED]")
+                .contains("[SECRET_REDACTED]").doesNotContain("alice@example.com")
+                .doesNotContain("138-0013-8000").doesNotContain("sk-abcdefgh12345678");
+    }
+
+    @Test void localizationRejectsModelOutputThatViolatesCompliance() throws Exception {
+        String reply = "[{\"headline\":\"100% guaranteed cure\",\"hook\":\"Are you broke?\","
+                + "\"body\":\"100% guaranteed cure! Are you fat and broke? BUY NOW!!!!!!\",\"cta\":\"BUY NOW\"}]";
+        AiModelGateway gateway = configuredGateway(reply);
+        var llm = llmService(gateway);
+        assertThatThrownBy(() -> llm.generateLocalizedCreatives("c-2", "Solar Power Battery",
+                "US", "en-US", "Meta", "alice"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("合规复核");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM ad_localization_draft WHERE campaign_id='c-2'", Integer.class)).isZero();
+    }
+
+    @Test void localizationAuditLlmCallsAreRateLimitedPerActor() throws Exception {
+        String reply = "{\"riskScore\":95,\"riskLevel\":\"COMPLIANT\",\"flaggedTokens\":[],"
+                + "\"policyViolations\":[],\"aiRevisionSuggestion\":\"Keep copy\"}";
+        AiModelGateway gateway = configuredGateway(reply);
+        var llm = llmService(gateway);
+        for (int i = 0; i < 20; i++) {
+            var audit = llm.auditCompliance("Certified solar inverter solution with transparent pricing.",
+                    "Google", "US", "quota-user");
+            assertThat(audit.get("source")).isEqualTo("AI_ASSISTED_REVIEW");
+        }
+        assertThatThrownBy(() -> llm.auditCompliance("Certified solar inverter solution with transparent pricing.",
+                "Google", "US", "quota-user"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .hasMessageContaining("过于频繁");
     }
 }

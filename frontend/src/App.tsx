@@ -9,9 +9,10 @@ import { CommandPalette } from "./components/CommandPalette";
 import { WorkspaceView } from "./pages/WorkspaceView";
 import {
   accountName,
+  clearCredentials,
+  logoutSession,
   request,
   restoreSessionCredentials,
-  setCredentials,
   setMode
 } from "./modules/api";
 import { closeDialog, toast } from "./modules/ui";
@@ -76,7 +77,7 @@ export const App: React.FC = () => {
           }
           boot = { ...boot, ...(await request("/cms/console/bootstrap")) as BootstrapContext };
         } catch {
-          setCredentials("", "", false);
+          clearCredentials();
           isAuth = false;
         }
       }
@@ -122,9 +123,10 @@ export const App: React.FC = () => {
     setContext(prev => (prev ? { ...prev, account: updated } : prev));
   }, []);
 
-  const handleLogout = useCallback(() => {
+  const handleLogout = useCallback(async () => {
+    // Revoke the server-side session and clear the HttpOnly cookie before dropping local state.
+    await logoutSession();
     setAuthenticated(false);
-    setCredentials("", "", false);
     setCurrentUser("");
     clearCmsData();
     resetAgent();

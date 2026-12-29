@@ -1,9 +1,14 @@
 package com.afs.agent;
 
+import com.afs.controller.filter.KiwiContext;
+import com.afs.controller.filter.RootAuth;
+import com.afs.dao.model.User;
 import java.security.Principal;
 import java.util.List;
 import java.util.Map;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/cms/agent/ext")
@@ -15,6 +20,8 @@ class AdAgentExtensionsController {
         this.service = service;
     }
 
+    /** Sends an outbound request to the configured webhook: admin only (SSRF hardening SEC-01). */
+    @RootAuth
     @PostMapping("/alerts/rules/{id}/test")
     Map<String, Object> testAlertWebhook(@PathVariable long id) {
         return service.testAlertRuleWebhook(id);
@@ -22,9 +29,16 @@ class AdAgentExtensionsController {
 
     @GetMapping("/patrol")
     Map<String, Object> patrolConfig() {
-        return service.getPatrolConfig();
+        Map<String, Object> config = service.getPatrolConfig();
+        if (!isRootUser()) {
+            Object url = config.get("webhookUrl");
+            if (url != null) config.put("webhookUrl", WebhookUrlGuard.maskForDisplay(String.valueOf(url)));
+        }
+        return config;
     }
 
+    /** Webhook destination is an outbound-request capability: only administrators may edit it. */
+    @RootAuth
     @PostMapping("/patrol")
     Map<String, Object> savePatrol(@RequestBody PatrolPayload body,
                                    @RequestHeader(value = "x-user-name", required = false) String headerUser,
@@ -49,6 +63,9 @@ class AdAgentExtensionsController {
                                       @RequestHeader(value = "x-user-name", required = false) String headerUser,
                                       Principal principal) {
         boolean push = body != null && Boolean.TRUE.equals(body.pushWebhook());
+        if (push && !isRootUser()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅管理员可以触发 Webhook 推送");
+        }
         return service.generateDailyBrief(push, actor(principal, headerUser));
     }
 
@@ -114,6 +131,11 @@ class AdAgentExtensionsController {
 
     private static String actor(Principal principal, String headerUser) {
         return com.afs.utils.Actors.name(principal);
+    }
+
+    private static boolean isRootUser() {
+        KiwiContext.Context context = KiwiContext.getContext();
+        return context != null && context.getUser() != null && context.getUser().getRoot() == User.RootUser;
     }
 
     record PatrolPayload(Boolean enabled, Integer intervalMinutes, Integer dailyBriefHour,

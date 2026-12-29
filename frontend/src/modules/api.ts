@@ -1,4 +1,9 @@
-const SESSION_STORAGE_KEY = "afs_cms_session_v1";
+// Keys written by older builds that stored the login password or session token in Web Storage.
+// They are purged eagerly on every boot / login (SEC-03) so no legacy secret remains readable.
+const LEGACY_CREDENTIAL_KEYS = [
+  "afs_cms_session_v1", "afs_cms_session", "afs_cms_token", "afs_cms_secret",
+  "afs_cms_password", "afs_cms_credentials"
+];
 const LAST_ACCOUNT_KEY = "afs_cms_last_account";
 
 const realm: { mode: string | null; credentials: { name: string; secret: string } | null } = {
@@ -30,40 +35,63 @@ export class ApiError extends Error {
   }
 }
 
-export function setMode(mode: string | null) {
-  realm.mode = mode;
+function purgeLegacyCredentialStorage() {
+  try {
+    for (const key of LEGACY_CREDENTIAL_KEYS) {
+      sessionStorage.removeItem(key);
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage restrictions in private browser contexts.
+  }
 }
 
-export function setCredentials(name: string, secret: string, persistSession = false) {
+export function setMode(mode: string | null) {
+  realm.mode = mode;
+  purgeLegacyCredentialStorage();
+}
+
+/**
+ * Keeps credentials in memory only (used by the simulation/Basic-auth path). Never writes the
+ * password or a session token to localStorage/sessionStorage.
+ */
+export function setCredentials(name: string, secret: string, _persistSession = false) {
+  purgeLegacyCredentialStorage();
   realm.credentials = name && secret ? { name, secret } : null;
   try {
     if (name && secret) {
       localStorage.setItem(LAST_ACCOUNT_KEY, name);
-      if (persistSession) {
-        sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ name, secret }));
-      }
-    } else {
-      sessionStorage.removeItem(SESSION_STORAGE_KEY);
     }
   } catch {
     // Ignore storage errors in restricted browser contexts.
   }
 }
 
-export function restoreSessionCredentials(): boolean {
-  if (realm.credentials) return true;
+/** Browser session identity for the HttpOnly-cookie flow: only the non-sensitive account name is kept. */
+export function setSessionIdentity(name: string) {
+  purgeLegacyCredentialStorage();
+  realm.credentials = name ? { name, secret: "" } : null;
   try {
-    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.name === "string" && typeof parsed.secret === "string" && parsed.name && parsed.secret) {
-      realm.credentials = { name: parsed.name, secret: parsed.secret };
-      return true;
-    }
+    if (name) localStorage.setItem(LAST_ACCOUNT_KEY, name);
   } catch {
-    // Ignore corrupted session storage.
+    // Ignore storage errors in restricted browser contexts.
   }
-  return false;
+}
+
+export function clearCredentials() {
+  purgeLegacyCredentialStorage();
+  realm.credentials = null;
+}
+
+export function restoreSessionCredentials(): boolean {
+  purgeLegacyCredentialStorage();
+  if (realm.credentials) return true;
+  // The HttpOnly session cookie (if still valid) is verified by the first authenticated request;
+  // here we only restore the non-sensitive account name needed for the admin-name header.
+  const name = getLastAccountName();
+  if (!name) return false;
+  realm.credentials = { name, secret: "" };
+  return true;
 }
 
 export function getLastAccountName(fallback = ""): string {
@@ -90,53 +118,17 @@ function toHex(buffer: ArrayBuffer): string {
   return Array.from(new Uint8Array(buffer)).map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function hmacSha256Hex(secret: string, message: string): Promise<string | null> {
-  try {
-    const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey("raw", encoder.encode(secret),
-      { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    return toHex(await crypto.subtle.sign("HMAC", key, encoder.encode(message)));
-  } catch {
-    return null;
-  }
-}
-
-async function authorization(path, method, credentials, bodyText?: string) {
+async function authorization(_path, _method, credentials, _bodyText?: string) {
   if (!credentials) return {};
   const { name, secret } = credentials;
   if (realm.mode === "simulation") {
     const bytes = new TextEncoder().encode(`${name}:${secret}`);
     return { Authorization: "Basic " + btoa(String.fromCharCode(...bytes)) };
   }
-  const headers: Record<string, string> = {
-    "admin-console": "1",
-    "admin-name": name,
-    "admin-nonce": requestNonce(),
-    "admin-timestamp": String(Date.now())
-  };
-  if (secret.startsWith("sess_")) headers["admin-session"] = secret;
-  let hmacAvailable = true;
-  if (bodyText !== undefined) {
-    const bodySignature = await hmacSha256Hex(secret, bodyText);
-    if (bodySignature) {
-      headers["admin-body-signature-v2"] = bodySignature;
-    } else {
-      hmacAvailable = false;
-      headers["admin-body-md5"] = window.md5(bodyText);
-    }
-  }
-  const sorted = Object.keys(headers).sort();
-  const parameters = sorted.map(key => `${key}=${headers[key]}&`).join("");
-  const endpoint = new URL(path, location.origin);
-  const plain = `${endpoint.pathname}${endpoint.search}&${method}&${parameters}${secret}&`;
-  const v2 = await hmacSha256Hex(secret, plain);
-  if (v2 && hmacAvailable) {
-    headers["admin-signature-v2"] = v2;
-  } else {
-    // Legacy fallback is accepted only by loopback local-cms deployments.
-    headers["admin-signature"] = window.md5(plain);
-  }
-  return headers;
+  // CMS console uses an HttpOnly + Secure + SameSite=Strict session cookie. The token is never
+  // readable by JavaScript. admin-console is a custom header (CSRF guard: cross-site forms cannot
+  // set it); admin-name is only the non-sensitive account label.
+  return { "admin-console": "1", "admin-name": name };
 }
 
 function validateEndpoint(path) {
@@ -180,18 +172,32 @@ export async function request(path: string, { body, method: explicitMethod, key,
   return Number.isInteger(data.code) ? data.data : data;
 }
 
-export async function loginWithPassword(name: string, password: string, persistSession = false) {
+export async function loginWithPassword(name: string, password: string, _persistSession = false) {
   const response = await request("/cms/user/login", {
     body: { name, password },
     anonymous: true
   });
-  const sessionToken = response?.sessionToken;
-  if (typeof sessionToken !== "string" || !sessionToken.startsWith("sess_")) {
-    throw new Error("登录响应缺少会话签名令牌");
+  if (!response || typeof response !== "object" || typeof response.name !== "string" || !response.name) {
+    throw new Error("登录响应无效");
   }
-  setCredentials(name, sessionToken, persistSession);
+  // The browser relies on the Set-Cookie session cookie; the response token (kept for API/QA
+  // clients) is deliberately discarded here and never written to Web Storage.
+  setSessionIdentity(response.name);
   const { sessionToken: _discard, ...profile } = response;
   return profile;
+}
+
+/** Calls the server to revoke the cookie session and clear the HttpOnly cookie, then drops local state. */
+export async function logoutSession() {
+  try {
+    if (realm.credentials?.name && realm.mode !== "simulation") {
+      await request("/cms/user/logout", { method: "POST" });
+    }
+  } catch {
+    // Best effort: always clear local state even if the session already expired or network failed.
+  } finally {
+    clearCredentials();
+  }
 }
 
 /**

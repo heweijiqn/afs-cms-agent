@@ -16,7 +16,9 @@ import org.springframework.web.servlet.HandlerInterceptor;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
+import javax.servlet.http.Cookie;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -96,6 +98,24 @@ public class AuthInterceptor implements HandlerInterceptor {
                 authenticated = verifyAdminAuth(httpServletRequest, user.password, true);
             }
         }
+        // Browser console (SEC-03): the random session token lives in an HttpOnly + Secure +
+        // SameSite=Strict cookie, so page scripts never hold credentials. The custom
+        // admin-console header (not settable by cross-site forms without CORS) plus a same-origin
+        // Origin/Referer check on state-changing requests provides CSRF protection. HMAC-signed
+        // header sessions above remain supported for API/QA tooling.
+        if (!authenticated && sessionTokens != null) {
+            String cookieToken = sessionCookie(httpServletRequest);
+            if (StringUtils.isNotBlank(cookieToken) && cookieAuthAllowed(httpServletRequest, path)) {
+                String sessionUser = sessionTokens.userFor(cookieToken);
+                if (StringUtils.isNotBlank(sessionUser)) {
+                    User cookieUser = userMapper.get(sessionUser);
+                    if (cookieUser != null && (!localWorkspace || cookieUser.status == User.StatusValid)) {
+                        authenticated = true;
+                        user = cookieUser;
+                    }
+                }
+            }
+        }
         if (authenticated && user != null) {
             if (rootRequired && user.root != User.RootUser) {
                 onFailureLogin(httpServletResponse, "权限不够", console ? 403 : 403);
@@ -119,6 +139,45 @@ public class AuthInterceptor implements HandlerInterceptor {
 
     private static boolean isCmsPath(String path) {
         return path.equals("/cms") || path.startsWith("/cms/");
+    }
+
+    private static String sessionCookie(HttpServletRequest request) {
+        Cookie[] cookies = request.getCookies();
+        if (cookies == null) return null;
+        for (Cookie cookie : cookies) {
+            if (SessionTokenService.COOKIE_SESSION.equals(cookie.getName())) return cookie.getValue();
+        }
+        return null;
+    }
+
+    /**
+     * Cookie sessions are only accepted for console API calls carrying the custom
+     * {@code admin-console: 1} header. State-changing calls additionally require a same-origin
+     * Origin (or Referer) header, blocking classic cross-site form CSRF.
+     */
+    private static boolean cookieAuthAllowed(HttpServletRequest request, String path) {
+        if (!"1".equals(request.getHeader(CONSOLE_HEADER))) return false;
+        String method = request.getMethod();
+        if ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method) || "OPTIONS".equalsIgnoreCase(method)) {
+            return true;
+        }
+        String origin = request.getHeader("Origin");
+        String source = StringUtils.isNotBlank(origin) ? origin : request.getHeader("Referer");
+        if (StringUtils.isBlank(source)) return false;
+        try {
+            URI uri = URI.create(source);
+            String host = uri.getHost();
+            if (host == null || !host.equalsIgnoreCase(request.getServerName())) return false;
+            int defaultPort = "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+            int originPort = uri.getPort() == -1 ? defaultPort : uri.getPort();
+            if (originPort != request.getServerPort()) return false;
+            String forwardedProto = request.getHeader("X-Forwarded-Proto");
+            String expectedScheme = StringUtils.isNotBlank(forwardedProto)
+                    ? forwardedProto.split(",")[0].strip() : request.getScheme();
+            return uri.getScheme() == null || uri.getScheme().equalsIgnoreCase(expectedScheme);
+        } catch (Exception malformed) {
+            return false;
+        }
     }
 
     @Override

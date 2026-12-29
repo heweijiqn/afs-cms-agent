@@ -12,6 +12,7 @@ import org.springframework.context.annotation.Profile;
         CmsReportSource.class, CmsCampaignDataService.class, LegacyContext.class,
         AiModelGateway.class, JdbcCheckpointSaver.class, AgentTelemetryService.class,
         AgentSafetyPolicyService.class, OfflineReplayEvaluator.class, FiveAgentOrchestrator.class,
+        WebhookUrlGuard.class,
         AdOpsInsightsService.class, AdOpsInsightsController.class,
         AdAgentExtensionsService.class, AdAgentExtensionsController.class,
         AdOverseasOpsService.class, AdOverseasOpsController.class, OverseasDataService.class, OverseasEvidenceService.class,

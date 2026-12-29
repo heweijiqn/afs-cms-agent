@@ -9,6 +9,8 @@ import org.springframework.stereotype.Service;
 @Service
 public class SessionTokenService {
     public static final String HEADER_SESSION = "admin-session";
+    /** HttpOnly session cookie used by the browser console (SEC-03). */
+    public static final String COOKIE_SESSION = "afs_session";
     private static final Duration LIFETIME = Duration.ofHours(12);
     private static final int TOKEN_BYTES = 32;
 
@@ -27,13 +29,20 @@ public class SessionTokenService {
 
     public boolean validFor(String token, String userName) {
         if (token == null || token.isBlank() || userName == null || userName.isBlank()) return false;
+        String owner = userFor(token);
+        return owner != null && userName.equals(owner);
+    }
+
+    /** Returns the account bound to a valid, unexpired session token, otherwise null. */
+    public String userFor(String token) {
+        if (token == null || token.isBlank()) return null;
         Session session = sessions.get(token);
-        if (session == null) return false;
+        if (session == null) return null;
         if (session.expiresAt <= System.currentTimeMillis()) {
             sessions.remove(token, session);
-            return false;
+            return null;
         }
-        return userName.equals(session.userName);
+        return session.userName;
     }
 
     public void revoke(String token) {

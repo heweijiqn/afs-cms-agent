@@ -30,12 +30,15 @@ class AdOpsInsightsService {
     private final JdbcTemplate db;
     private final CmsCampaignDataService cmsData;
     private final ObjectMapper json;
+    private final WebhookUrlGuard webhookGuard;
     private final ConcurrentHashMap<String, CacheEntry> cache = new ConcurrentHashMap<>();
 
-    AdOpsInsightsService(JdbcTemplate db, CmsCampaignDataService cmsData, ObjectMapper json) {
+    AdOpsInsightsService(JdbcTemplate db, CmsCampaignDataService cmsData, ObjectMapper json,
+                         WebhookUrlGuard webhookGuard) {
         this.db = db;
         this.cmsData = cmsData;
         this.json = json;
+        this.webhookGuard = webhookGuard;
         // The first funnel computation walks every active campaign and takes seconds; warm it on
         // a daemon thread so the dashboard is fast on first open. No scheduling is enabled in the
         // local profile, so this cannot rely on @Scheduled.
@@ -432,6 +435,13 @@ class AdOpsInsightsService {
         String safeChan = requireEnum(channel, List.of("FEISHU", "DINGTALK", "WECOM", "WEBHOOK", "INBOX"), "channel");
         BigDecimal safeThreshold = threshold == null ? BigDecimal.ONE : threshold;
         String safeWebhook = webhookUrl == null ? "" : webhookUrl.strip();
+        if (!safeWebhook.isEmpty()) {
+            try {
+                webhookGuard.validateForStorage(safeWebhook);
+            } catch (IllegalArgumentException blocked) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, blocked.getMessage());
+            }
+        }
 
         if (id != null && id > 0) {
             int updated = db.update("""

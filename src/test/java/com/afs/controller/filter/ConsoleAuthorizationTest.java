@@ -10,6 +10,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.util.TreeMap;
 import java.util.UUID;
+import javax.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -129,6 +130,64 @@ class ConsoleAuthorizationTest {
         var tampered = signedHmac(User.RootUser, "sample", false);
         assertThat(interceptor.preHandle(tampered, rejected, handler())).isFalse();
         assertThat(rejected.getStatus()).isEqualTo(401);
+    }
+
+    @Test
+    void httpOnlyCookieSessionAuthenticatesWithoutHmacButRequiresConsoleHeaderAndSameOrigin() throws Exception {
+        var tokens = new SessionTokenService();
+        ReflectionTestUtils.setField(interceptor, "sessionTokens", tokens);
+        ReflectionTestUtils.setField(interceptor, "localWorkspace", false);
+        var user = new User();
+        user.setName("sample");
+        user.setRoot(User.RootUser);
+        user.setStatus(User.StatusValid);
+        when(users.get("sample")).thenReturn(user);
+        String token = tokens.issue("sample");
+
+        // GET with the HttpOnly cookie + custom console header: no HMAC headers required.
+        var get = new MockHttpServletRequest("GET", "/cms/user/profile");
+        get.addHeader("admin-console", "1");
+        get.setCookies(new Cookie(SessionTokenService.COOKIE_SESSION, token));
+        var getResponse = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(get, getResponse, handler())).isTrue();
+        interceptor.afterCompletion(get, getResponse, handler(), null);
+
+        // The custom header is the CSRF guard; without it the cookie alone is rejected.
+        var noHeader = new MockHttpServletRequest("GET", "/cms/user/profile");
+        noHeader.setCookies(new Cookie(SessionTokenService.COOKIE_SESSION, token));
+        var noHeaderResponse = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(noHeader, noHeaderResponse, handler())).isFalse();
+        assertThat(noHeaderResponse.getStatus()).isEqualTo(401);
+
+        // State-changing cookie requests need a same-origin Origin (or Referer).
+        var post = new MockHttpServletRequest("POST", "/cms/user/profile");
+        post.addHeader("admin-console", "1");
+        post.setCookies(new Cookie(SessionTokenService.COOKIE_SESSION, token));
+        var noOriginResponse = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(post, noOriginResponse, handler())).isFalse();
+        assertThat(noOriginResponse.getStatus()).isEqualTo(401);
+
+        post.addHeader("Origin", "http://localhost");
+        var sameOriginResponse = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(post, sameOriginResponse, handler())).isTrue();
+        interceptor.afterCompletion(post, sameOriginResponse, handler(), null);
+
+        var crossOrigin = new MockHttpServletRequest("POST", "/cms/user/profile");
+        crossOrigin.addHeader("admin-console", "1");
+        crossOrigin.addHeader("Origin", "http://evil.example");
+        crossOrigin.setCookies(new Cookie(SessionTokenService.COOKIE_SESSION, token));
+        var crossOriginResponse = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(crossOrigin, crossOriginResponse, handler())).isFalse();
+        assertThat(crossOriginResponse.getStatus()).isEqualTo(401);
+
+        // Revoking the session invalidates the cookie immediately.
+        tokens.revoke(token);
+        var revoked = new MockHttpServletRequest("GET", "/cms/user/profile");
+        revoked.addHeader("admin-console", "1");
+        revoked.setCookies(new Cookie(SessionTokenService.COOKIE_SESSION, token));
+        var revokedResponse = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(revoked, revokedResponse, handler())).isFalse();
+        assertThat(revokedResponse.getStatus()).isEqualTo(401);
     }
 
     private MockHttpServletRequest signedHmac(int role, String username, boolean valid) throws Exception {

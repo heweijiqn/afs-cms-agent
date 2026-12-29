@@ -51,12 +51,14 @@ try {
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 960, deviceScaleFactor: 1, mobile: false });
   await cdp.send("Page.navigate", { url: `${BASE}/console` });
   await waitFor(() => cdp.eval("document.readyState === 'complete'"));
-  await waitFor(() => cdp.eval("!!document.querySelector('#login-screen, #workspace')"), 20000);
+  // A fresh profile shows the login screen once bootstrap settles. Wait for that (or a real
+  // authenticated page), not the transient loading shell rendered while /console/mode is pending.
+  await waitFor(() => cdp.eval("!!document.querySelector('#login-screen') || !!document.querySelector('#main .page-head')"), 25000);
   if (await cdp.eval("!!document.querySelector('#login-screen')")) {
     await cdp.eval(`(() => { const set = (el, v) => { const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); d.set.call(el, v); el.dispatchEvent(new Event('input', {bubbles:true})); };
       set(document.querySelector('input[name=name]'), 'local-admin'); set(document.querySelector('input[name=secret]'), ${JSON.stringify(KEY)}); document.querySelector('.login-form').requestSubmit(); })()`);
-    await waitFor(() => cdp.eval("!!document.querySelector('#workspace.shell') && !document.querySelector('#login-screen')"), 25000);
-    await sleep(1200);
+    await waitFor(() => cdp.eval("!!document.querySelector('#workspace.shell') && !document.querySelector('#login-screen') && !!document.querySelector('#main .page-head')"), 25000);
+    await sleep(500);
   }
   const requests = () => cdp.events.filter(e => e.method === "Network.requestWillBeSent").map(e => e.params.request.url).filter(u => u.includes("/cms/agent/"));
   cdp.events.length = 0;

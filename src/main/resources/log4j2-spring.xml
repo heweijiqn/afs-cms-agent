@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Log4j2 replaces Logback 1.2.13 (Spring Boot 2.7 cannot consume the fixed Logback 1.5 line).
+  Same log files as before: app.log (INFO+), app.warn.log (WARN+), app.err.log (ERROR), access.log.
+-->
+<Configuration status="WARN" monitorInterval="60">
+    <Properties>
+        <Property name="LOG_DIR">./log</Property>
+        <Property name="LOG_PATTERN">%X{debugId}[%-4p %d][%X{pkgId}][%X{traceID}][%t %c{10}] %replace{%m}{[\r\n]}{_}%n%ex</Property>
+    </Properties>
+
+    <Appenders>
+        <Console name="STDOUT" target="SYSTEM_OUT">
+            <PatternLayout pattern="${LOG_PATTERN}"/>
+        </Console>
+
+        <RollingFile name="ERR" fileName="./log/app.err.log" filePattern="./log/app.err.log.%d{yyyy-MM-dd}.%i">
+            <ThresholdFilter level="ERROR" onMatch="ACCEPT" onMismatch="DENY"/>
+            <PatternLayout pattern="${LOG_PATTERN}"/>
+            <Policies>
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <SizeBasedTriggeringPolicy size="500 MB"/>
+            </Policies>
+            <DefaultRolloverStrategy max="30"/>
+        </RollingFile>
+
+        <RollingFile name="WARN" fileName="./log/app.warn.log" filePattern="./log/app.warn.log.%d{yyyy-MM-dd}.%i">
+            <ThresholdFilter level="WARN" onMatch="ACCEPT" onMismatch="DENY"/>
+            <PatternLayout pattern="${LOG_PATTERN}"/>
+            <Policies>
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <SizeBasedTriggeringPolicy size="500 MB"/>
+            </Policies>
+            <DefaultRolloverStrategy max="30"/>
+        </RollingFile>
+
+        <RollingFile name="ACCESS" fileName="./log/access.log" filePattern="./log/access.log.%d{yyyy-MM-dd}.%i">
+            <PatternLayout pattern="${LOG_PATTERN}"/>
+            <Policies>
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <SizeBasedTriggeringPolicy size="500 MB"/>
+            </Policies>
+            <DefaultRolloverStrategy max="30"/>
+        </RollingFile>
+
+        <RollingFile name="FILE" fileName="./log/app.log" filePattern="./log/app.log.%d{yyyy-MM-dd}.%i">
+            <PatternLayout pattern="${LOG_PATTERN}"/>
+            <Policies>
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <SizeBasedTriggeringPolicy size="500 MB"/>
+            </Policies>
+            <DefaultRolloverStrategy max="30"/>
+        </RollingFile>
+    </Appenders>
+
+    <Loggers>
+        <Logger name="LogService" level="INFO" additivity="false">
+            <AppenderRef ref="ACCESS"/>
+        </Logger>
+        <Root level="INFO">
+            <AppenderRef ref="ERR"/>
+            <AppenderRef ref="WARN"/>
+            <AppenderRef ref="FILE"/>
+            <AppenderRef ref="STDOUT"/>
+        </Root>
+    </Loggers>
+</Configuration>
