@@ -124,7 +124,7 @@
 - **AI 能力中心**：RAG 问答、向量索引浏览、语义缓存、5000 条离线评测、向量索引任务和提示词版本管理。
 - **用户与权限管理**：仅管理员可新增、编辑、启停和重置用户；支持管理员/普通用户角色、站点授权与业务权限分配，并防止停用或降级最后一个管理员。
 - **多存储支持**：本地 H2 单机运行；生产形态使用 MySQL 8 + PostgreSQL pgvector HNSW。
-- **安全控制台**：HMAC-SHA256 请求签名、RootAuth 管理操作、CSP、防重放 nonce 与敏感凭据隔离。
+- **安全控制台**：浏览器登录使用 HttpOnly + Secure + SameSite=Strict 会话 Cookie（JS 不可读、不写 Web Storage）；接口/QA 继续支持 HMAC-SHA256 签名与防重放 nonce；Webhook 目标域名白名单 + 私网/元数据 DNS 拦截（SSRF 防护）；LLM 提示词系统/数据分离、输入白名单与输出合规复核；CSP 加固；Log4j2 2.26.1 / htmlunit 3.9.0 / Vite 8.4.6 无已知漏洞组件。
 
 ## AI 能力中心
 
@@ -281,8 +281,8 @@ node tools/qa/ui_test.mjs
 
 当前基线：
 
-- 后端测试：**64/64**
-- 无头浏览器巡检：**57/57**
+- 后端测试：**77/77**（含 SSRF、提示词注入、Cookie 会话安全测试）
+- 无头浏览器巡检：**57/57**；`npm audit`：**0 vulnerabilities**
 - 离线评测：**5000/5000**
 - 最新界面与报告：`tools/qa/out/ui/`
 
