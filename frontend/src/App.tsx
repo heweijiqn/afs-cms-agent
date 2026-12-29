@@ -186,7 +186,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <CommandPalette open={!needsLogin && cmdOpen} onClose={() => setCmdOpen(false)} />
+      <CommandPalette open={!needsLogin && cmdOpen} admin={context?.account?.root === 1} onClose={() => setCmdOpen(false)} />
       <ModalHost />
     </>
   );

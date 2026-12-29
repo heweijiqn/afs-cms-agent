@@ -15,6 +15,7 @@ export type RouteView =
   | "vault"
   | "dimensions"
   | "system"
+  | "users"
   | "profile";
 
 export type AvatarColor = "teal" | "indigo" | "amber" | "rose" | "violet";
@@ -74,6 +75,7 @@ export interface NavItem {
   id: RouteView;
   label: string;
   icon: string;
+  adminOnly?: boolean;
 }
 
 export interface NavSection {
@@ -98,6 +100,7 @@ export const ROUTE_TITLES: Record<RouteView, string> = {
   vault: "渠道密钥",
   dimensions: "多维报表",
   system: "系统运维",
+  users: "用户管理",
   profile: "个人资料"
 };
 
@@ -133,6 +136,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { id: "dictionaries", label: "基础资料", icon: "dictionaries" },
       { id: "feedback", label: "用户反馈", icon: "feedback" },
       { id: "system", label: "系统运维", icon: "system" },
+      { id: "users", label: "用户管理", icon: "shield", adminOnly: true },
       { id: "profile", label: "个人资料", icon: "profile" }
     ]
   }

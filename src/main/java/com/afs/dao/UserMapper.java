@@ -36,6 +36,25 @@ public interface UserMapper {
 			" values(#{name}, #{password}, #{root}, #{status}, #{desc}, #{autoArticle}, #{autoCampaign}, #{showMaterial}, #{siteList}, #{adAccountList}, #{partner})")
 	int add(User user);
 
+	@Insert("insert into " + Table + " (`name`, `password`, `partner`, `root`, `status`, `desc`, " +
+			"`auto_article`, `auto_campaign`, `show_material`, `site_list`, `ad_account_list`, " +
+			"`display_name`, `email`, `phone`, `department`, `job_title`, `timezone`, `avatar_color`)" +
+			" values(#{name}, #{password}, #{partner}, #{root}, #{status}, #{desc}, " +
+			"#{autoArticle}, #{autoCampaign}, #{showMaterial}, #{siteList}, #{adAccountList}, " +
+			"#{displayName}, #{email}, #{phone}, #{department}, #{jobTitle}, #{timezone}, #{avatarColor})")
+	int adminAdd(User user);
+
+	@Select("select " + FullColumns + " from " + Table + " order by `root` desc, `id` asc")
+	List<User> listAll();
+
+	@Update("update " + Table + " set `partner` = #{partner}, `root` = #{root}, `status` = #{status}, " +
+			"`desc` = #{desc}, `auto_article` = #{autoArticle}, `auto_campaign` = #{autoCampaign}, " +
+			"`show_material` = #{showMaterial}, `site_list` = #{siteList}, `ad_account_list` = #{adAccountList}, " +
+			"`display_name` = #{displayName}, `email` = #{email}, `phone` = #{phone}, " +
+			"`department` = #{department}, `job_title` = #{jobTitle}, `timezone` = #{timezone}, " +
+			"`avatar_color` = #{avatarColor}, `utime` = CURRENT_TIMESTAMP where `name` = #{name}")
+	int adminUpdate(User user);
+
 	@Update("<script>" +
 			" update " + Table + " " +
 			" <set>" +

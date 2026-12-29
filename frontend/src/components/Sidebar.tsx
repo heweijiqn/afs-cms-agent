@@ -29,6 +29,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     (context?.mode === "simulation" ? "体验工作区" : "AFS 投放管理平台");
   const avatarClass = getAvatarColorClass(userAccount?.avatarColor);
   const initial = getAvatarInitial(userAccount, accountName);
+  const canManageUsers = context?.mode === "cms" && userAccount?.root === 1;
 
   return (
     <aside className="sidebar">
@@ -44,7 +45,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {NAV_SECTIONS.map(section => (
           <React.Fragment key={section.group}>
             <p>{section.group}</p>
-            {section.items.map(item => (
+            {section.items.filter(item => !item.adminOnly || canManageUsers).map(item => (
               <a
                 key={item.id}
                 href={`#${item.id}`}

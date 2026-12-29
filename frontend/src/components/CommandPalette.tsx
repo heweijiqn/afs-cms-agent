@@ -15,6 +15,7 @@ interface CommandItem {
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
+  admin?: boolean;
 }
 
 const AGENT_SHORTCUTS: Array<{ tab: string; title: string; subtitle: string }> = [
@@ -26,7 +27,7 @@ const AGENT_SHORTCUTS: Array<{ tab: string; title: string; subtitle: string }> =
   { tab: "observability", title: "智能体 · 运行统计与追踪", subtitle: "查看各节点耗时、调用次数与执行明细" }
 ];
 
-export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
+export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose, admin = false }) => {
   const [query, setQuery] = useState<string>("");
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [campaigns, setCampaigns] = useState<any[]>([]);
@@ -57,6 +58,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
 
     for (const section of NAV_SECTIONS) {
       for (const nav of section.items) {
+        if (nav.adminOnly && !admin) continue;
         if (!q || nav.label.toLowerCase().includes(q) || nav.id.toLowerCase().includes(q) || section.group.toLowerCase().includes(q)) {
           list.push({
             id: `nav-${nav.id}`,
@@ -108,7 +110,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
     }
 
     return list.slice(0, 14);
-  }, [query, campaigns, onClose]);
+  }, [admin, query, campaigns, onClose]);
 
   useEffect(() => {
     setSelectedIndex(0);

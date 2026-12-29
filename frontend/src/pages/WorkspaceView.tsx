@@ -11,6 +11,7 @@ import { archiveReport } from "../modules/archive";
 import { channelVault } from "../modules/local-tools";
 import { platformReference } from "../modules/platform-reference";
 import { ProfilePage } from "./ProfilePage";
+import { UserManagementPage } from "./UserManagementPage";
 
 interface WorkspaceViewProps {
   route: RouteView;
@@ -39,7 +40,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     releaseChart();
     document.title = `${ROUTE_TITLES[route] || "运营总览"} · AFS 投放管理`;
 
-    if (route === "profile" || context.cmsUnavailable) {
+    if (route === "profile" || route === "users" || context.cmsUnavailable) {
       return;
     }
 
@@ -126,6 +127,18 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
           onProfileUpdated={onProfileUpdated}
           onLogout={onLogout}
         />
+      </main>
+    );
+  }
+
+  if (route === "users") {
+    return (
+      <main id="main" key="react-user-management-workspace" tabIndex={-1}>
+        {context.account?.root === 1 ? (
+          <UserManagementPage context={context} onProfileUpdated={onProfileUpdated} />
+        ) : (
+          <div className="placeholder">无权访问用户管理，仅管理员可以查看和修改系统用户。</div>
+        )}
       </main>
     );
   }

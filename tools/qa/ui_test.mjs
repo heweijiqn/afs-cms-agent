@@ -130,7 +130,7 @@ try {
     ["overview", "运营总览"], ["campaigns", "广告活动"], ["reports", "投放报表"], ["rules", "投放规则"],
     ["agent", "智能体工作台"], ["ai", "AI 能力中心"], ["content", "内容管理"], ["accounts", "账号与渠道"],
     ["vault", "渠道密钥"], ["settings", "站点配置"], ["dictionaries", "基础资料"], ["feedback", "用户反馈"],
-    ["system", "系统运维"], ["profile", "个人资料"]
+    ["system", "系统运维"], ["users", "用户管理"], ["profile", "个人资料"]
   ];
   for (const [route, label] of routes) {
     const before = { console: report.console.length, errors: report.pageErrors.length, network: report.networkErrors.length };
@@ -164,6 +164,33 @@ try {
       (newPageErrors.length ? ` pageErrors=${JSON.stringify(newPageErrors).slice(0, 300)}` : "") +
       (newNet.length ? ` http=${JSON.stringify(newNet).slice(0, 300)}` : ""));
   }
+
+  await cdp.eval(`location.hash = '#users'`);
+  await waitFor(() => cdp.eval(`document.querySelectorAll('#main [data-user-row]').length > 0`), 12000).catch(() => null);
+  const userAdmin = await cdp.eval(`(() => ({
+    navVisible: !!document.querySelector('nav a[data-nav="users"]'),
+    rows: document.querySelectorAll('#main [data-user-row]').length,
+    adminRows: [...document.querySelectorAll('#main [data-user-row]')].filter(row => /管理员/.test(row.innerText)).length,
+    editButtons: document.querySelectorAll('#main [data-user-edit]').length,
+    newButton: !!document.querySelector('#user-admin-new')
+  }))()`);
+  check("admin user management lists users and permission actions",
+    userAdmin.navVisible && userAdmin.rows > 0 && userAdmin.adminRows > 0 &&
+    userAdmin.editButtons === userAdmin.rows && userAdmin.newButton,
+    JSON.stringify(userAdmin));
+  await cdp.eval(`document.querySelector('#user-admin-new')?.click()`);
+  await waitFor(() => cdp.eval(`!!document.querySelector('#user-admin-form')`), 5000).catch(() => null);
+  const userEditor = await cdp.eval(`(() => ({
+    open: !!document.querySelector('#user-admin-form'),
+    roles: document.querySelectorAll('#user-admin-form select[name=root] option').length,
+    sites: document.querySelectorAll('#user-admin-form input[name=sites]').length,
+    permissions: document.querySelectorAll('#user-admin-form input[name=autoArticle],#user-admin-form input[name=autoCampaign],#user-admin-form input[name=showMaterial]').length
+  }))()`);
+  check("user editor exposes roles, sites and operational permissions",
+    userEditor.open && userEditor.roles === 2 && userEditor.sites > 0 && userEditor.permissions === 3,
+    JSON.stringify(userEditor));
+  await cdp.eval(`document.querySelector('#user-admin-cancel')?.click()`);
+  await waitFor(() => cdp.eval(`!document.querySelector('#modal[open]')`), 5000).catch(() => null);
 
   // keyboard command palette
   await cdp.eval(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}))`);
