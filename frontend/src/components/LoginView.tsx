@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { BootstrapContext, UserAccount } from "../types/cms";
-import { getLastAccountName, loginWithPassword, request, setCredentials } from "../modules/api";
+import { loginWithPassword, request, setCredentials } from "../modules/api";
 import { BrandMark, NavIcon } from "./icons";
 
 interface LoginViewProps {
@@ -8,25 +8,10 @@ interface LoginViewProps {
   onAuthenticated: (user: UserAccount | null) => Promise<void> | void;
 }
 
-const CMS_QUICK_ACCOUNTS: Array<{ name: string; role: string }> = [
-  { name: "admin", role: "超级管理员 · 投放总控" },
-  { name: "alex.chen", role: "TikTok 买量负责人" },
-  { name: "sarah.lin", role: "Meta 信息流增长经理" },
-  { name: "david.wu", role: "Google 搜索投放经理" }
-];
-
-const SIM_QUICK_ACCOUNTS: Array<{ name: string; role: string }> = [
-  { name: "operator", role: "投放操作员" },
-  { name: "reviewer", role: "预算审批员" }
-];
-
 export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }) => {
   const simulated = context.mode === "simulation";
-  const defaultAccount = getLastAccountName(
-    simulated ? "operator" : "admin"
-  );
 
-  const [name, setName] = useState<string>(defaultAccount);
+  const [name, setName] = useState<string>("");
   const [secret, setSecret] = useState<string>("");
   const [showSecret, setShowSecret] = useState<boolean>(false);
   const [persistSession, setPersistSession] = useState<boolean>(true);
@@ -65,7 +50,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }
   };
 
   const insecure = !simulated && !window.isSecureContext;
-  const quickAccounts = simulated ? SIM_QUICK_ACCOUNTS : CMS_QUICK_ACCOUNTS;
 
   return (
     <section className="login-screen" id="login-screen" aria-labelledby="login-title">
@@ -148,27 +132,6 @@ export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }
             </div>
           ) : (
             <>
-              <div className="quick-account-box">
-                <span className="quick-account-label">快捷填充账号：</span>
-                <div className="quick-account-chips">
-                  {quickAccounts.map(item => (
-                    <button
-                      key={item.name}
-                      type="button"
-                      className={name.trim() === item.name ? "quick-chip active" : "quick-chip"}
-                      onClick={() => {
-                        setName(item.name);
-                        setErrorMessage("");
-                      }}
-                      title={item.role}
-                    >
-                      <strong>{item.name}</strong>
-                      <small>{item.role}</small>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
               <form className="login-form" onSubmit={handleSubmit}>
                 <label>
                   <span>管理员 / 优化师账号</span>
@@ -180,9 +143,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ context, onAuthenticated }
                     autoFocus
                     value={name}
                     onChange={e => setName(e.target.value)}
-                    placeholder={
-                      simulated ? "operator 或 reviewer" : "例如：admin 或 alex.chen"
-                    }
+                    placeholder={simulated ? "请输入操作员或审批员账号" : "请输入账号"}
                   />
                 </label>
 
