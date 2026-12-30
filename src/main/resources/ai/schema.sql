@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS ai_semantic_cache (
     last_hit_at TIMESTAMP,
     UNIQUE (model, prompt_hash)
 );
+ALTER TABLE ai_semantic_cache ADD COLUMN IF NOT EXISTS cache_scope VARCHAR(128) NOT NULL DEFAULT 'legacy';
+CREATE INDEX IF NOT EXISTS ai_semantic_cache_scope ON ai_semantic_cache(cache_scope, ctime);
 
 CREATE TABLE IF NOT EXISTS ai_job (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,

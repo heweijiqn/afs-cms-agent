@@ -1,6 +1,8 @@
 package com.afs.agent;
 
 import com.afs.controller.filter.RootAuth;
+import com.afs.utils.Actors;
+import java.security.Principal;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -65,14 +67,24 @@ class AiPlatformController {
     }
 
     @PostMapping("/rag/answer")
-    Map<String, Object> answer(@RequestBody RetrievalQuery query) {
+    Map<String, Object> answer(@RequestBody RetrievalQuery query, Principal principal) {
         int topK = query.topK() == null ? 5 : Math.max(1, Math.min(12, query.topK()));
-        var response = rag.answer(query.query(), query.site(), topK);
-        return Map.of("question", query.query(), "answer", response.answer(),
-                "citations", response.citations(), "latencyMs", response.latencyMs(),
-                "cacheHit", response.cacheHit(), "model", response.model(),
-                "promptTokens", response.promptTokens(), "completionTokens", response.completionTokens(),
-                "promptVersion", response.promptVersion());
+        String safeQuestion;
+        try {
+            safeQuestion = RagService.sanitizeQuestion(query.query());
+        } catch (IllegalArgumentException error) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, error.getMessage(), error);
+        }
+        try {
+            var response = rag.answer(safeQuestion, query.site(), topK, true, Actors.name(principal));
+            return Map.of("question", safeQuestion, "answer", response.answer(),
+                    "citations", response.citations(), "latencyMs", response.latencyMs(),
+                    "cacheHit", response.cacheHit(), "model", response.model(),
+                    "promptTokens", response.promptTokens(), "completionTokens", response.completionTokens(),
+                    "promptVersion", response.promptVersion());
+        } catch (IllegalArgumentException error) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, error.getMessage(), error);
+        }
     }
 
     @GetMapping("/rag/documents")

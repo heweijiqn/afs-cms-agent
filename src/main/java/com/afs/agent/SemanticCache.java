@@ -27,21 +27,32 @@ class SemanticCache {
     private static final double DEFAULT_THRESHOLD = 0.93;
     private static final int TTL_DAYS = 7;
 
-    record Entry(String answer, String model, int hits, int tokensSaved, double similarity) {}
+    record Entry(long id, String answer, String model, int hits, int tokensSaved, double similarity) {}
 
     private final JdbcTemplate db;
 
     SemanticCache(JdbcTemplate db) {
         this.db = db;
+        try {
+            // Pre-isolation entries were shared across every console user; never reuse them.
+            db.update("DELETE FROM ai_semantic_cache WHERE cache_scope = 'legacy'");
+        } catch (Exception ignored) {
+            // Minimal test schemas may not include the migration column yet.
+        }
     }
 
     Entry lookup(String prompt) {
+        return lookup("global", prompt);
+    }
+
+    Entry lookup(String scope, String prompt) {
+        String cacheScope = normalizeScope(scope);
         float[] vector = LocalEmbedding.embed(prompt);
         Timestamp floor = Timestamp.from(Instant.now().minus(TTL_DAYS, ChronoUnit.DAYS));
         List<Map<String, Object>> rows = db.queryForList("""
                 SELECT id, answer, model, hits, tokens_saved, embedding FROM ai_semantic_cache
-                WHERE ctime >= ? ORDER BY id DESC LIMIT 200
-                """, floor);
+                WHERE cache_scope = ? AND ctime >= ? ORDER BY id DESC LIMIT 200
+                """, cacheScope, floor);
         Map<String, Object> best = null;
         double bestScore = 0;
         for (Map<String, Object> row : rows) {
@@ -57,26 +68,37 @@ class SemanticCache {
         db.update("UPDATE ai_semantic_cache SET hits = hits + 1, last_hit_at = ? WHERE id = ?",
                 Timestamp.from(Instant.now()), id);
         log.debug("Semantic cache hit at similarity {}", bestScore);
-        return new Entry(String.valueOf(best.get("answer")), String.valueOf(best.get("model")),
+        return new Entry(id, String.valueOf(best.get("answer")), String.valueOf(best.get("model")),
                 ((Number) best.get("hits")).intValue() + 1, tokens, Math.round(bestScore * 10_000) / 10_000d);
     }
 
     void store(String model, String prompt, String answer, int tokens) {
-        String hash = sha256(prompt);
+        store("global", model, prompt, answer, tokens);
+    }
+
+    void store(String scope, String model, String prompt, String answer, int tokens) {
+        String cacheScope = normalizeScope(scope);
+        String hash = sha256(cacheScope + "\n" + prompt);
         Integer exists = db.queryForObject(
-                "SELECT COUNT(*) FROM ai_semantic_cache WHERE model = ? AND prompt_hash = ?",
-                Integer.class, model, hash);
+                "SELECT COUNT(*) FROM ai_semantic_cache WHERE cache_scope = ? AND model = ? AND prompt_hash = ?",
+                Integer.class, cacheScope, model, hash);
         if (exists != null && exists > 0) {
             db.update("""
-                    UPDATE ai_semantic_cache SET answer = ?, tokens_saved = ?, ctime = ? WHERE model = ? AND prompt_hash = ?
-                    """, answer, Math.max(1, tokens), Timestamp.from(Instant.now()), model, hash);
+                    UPDATE ai_semantic_cache SET answer = ?, tokens_saved = ?, ctime = ?
+                    WHERE cache_scope = ? AND model = ? AND prompt_hash = ?
+                    """, answer, Math.max(1, tokens), Timestamp.from(Instant.now()), cacheScope, model, hash);
             return;
         }
         db.update("""
-                INSERT INTO ai_semantic_cache (model, prompt_hash, prompt, embedding, answer, tokens_saved, ctime)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, model, hash, prompt, LocalEmbedding.encode(LocalEmbedding.embed(prompt)), answer,
+                INSERT INTO ai_semantic_cache
+                    (cache_scope, model, prompt_hash, prompt, embedding, answer, tokens_saved, ctime)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, cacheScope, model, hash, prompt, LocalEmbedding.encode(LocalEmbedding.embed(prompt)), answer,
                 Math.max(1, tokens), Timestamp.from(Instant.now()));
+    }
+
+    void remove(long id) {
+        db.update("DELETE FROM ai_semantic_cache WHERE id = ?", id);
     }
 
     Map<String, Object> stats() {
@@ -102,7 +124,13 @@ class SemanticCache {
         db.update("DELETE FROM ai_semantic_cache WHERE ctime < ?", floor);
     }
 
-    private static String sha256(String value) {
+    private static String normalizeScope(String scope) {
+        String value = scope == null ? "" : scope.strip();
+        if (value.isEmpty()) value = "global";
+        return value.length() <= 128 ? value : sha256(value);
+    }
+
+    static String sha256(String value) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] bytes = digest.digest(value.getBytes(StandardCharsets.UTF_8));

@@ -589,8 +589,8 @@ export async function aiPlatform(target: HTMLElement, context: any, current: () 
         <div><span>有效期</span><strong>${e(cache.ttlDays ?? "—")} 天</strong></div>
       </div>
       <p class="sub ai-cache-note">${entries > 0
-        ? "再次提出相同或语义相近的问题时会直接复用已保存回答，减少模型调用与等待时间。"
-        : "缓存功能已启用，但当前没有条目。完成一次知识库问答后会写入；重建向量索引会自动清空缓存。RAG 评测会主动关闭缓存来测量真实延迟，因此不会写入缓存。"}</p>
+        ? "同一登录用户在同一站点下再次提出相同或语义相近的问题时会复用回答。缓存按用户与站点隔离，不会跨用户共享。"
+        : "缓存功能已启用，但当前没有条目。完成一次知识库问答后会写入；缓存按登录用户与站点隔离，重建向量索引会自动清空，RAG 评测则主动关闭缓存。"}</p>
     `);
     appendDialogActions(content);
   }

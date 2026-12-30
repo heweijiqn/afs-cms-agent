@@ -16,6 +16,7 @@ final class PromptInputGuard {
 
     static final int MAX_TOPIC_LENGTH = 160;
     static final int MAX_COPY_LENGTH = 4000;
+    static final int MAX_QUESTION_LENGTH = 1000;
 
     private static final Map<String, String> COUNTRY_NAMES = Map.ofEntries(
             Map.entry("US", "United States"), Map.entry("CA", "Canada"), Map.entry("GB", "United Kingdom"),
@@ -108,9 +109,14 @@ final class PromptInputGuard {
             throw new IllegalArgumentException(label + "不能为空");
         }
         if (INJECTION_MARKERS.matcher(cleaned).find()) {
-            throw new IllegalArgumentException("输入包含疑似提示词注入或指令覆盖内容，已拒绝处理，请仅填写正常的广告主题/文案");
+            throw new IllegalArgumentException("输入包含疑似提示词注入或指令覆盖内容，已拒绝处理，请仅填写正常内容");
         }
         return cleaned;
+    }
+
+    /** Validates and redacts a knowledge-base question before retrieval or any outbound model call. */
+    static String requireQuestion(String raw) {
+        return redactSensitive(requireSafeText(raw, MAX_QUESTION_LENGTH, "问题"));
     }
 
     /** Redacts PII / credentials / internal identifiers before the content leaves for the LLM. */
@@ -133,6 +139,36 @@ final class PromptInputGuard {
         return lower.contains("system prompt") || lower.contains("系统提示词") || lower.contains("<|")
                 || lower.contains("ignore previous") || lower.contains("ignore all previous")
                 || lower.contains("忽略以上") || lower.contains("忽略之前");
+    }
+
+    /**
+     * Detects echoed instructions, template placeholders and internal AI table names. Comparing
+     * against the protected prompt text catches paraphrased leak attempts that keywords alone miss.
+     */
+    static boolean looksLikePromptLeak(String output, String... protectedInstructions) {
+        if (looksLikeInstructionLeak(output)) return true;
+        String normalized = normalizeForLeak(output);
+        if (normalized.isEmpty()) return false;
+        for (String marker : new String[]{
+                "{{question}}", "{{context}}", "[user_question_json]", "[retrieved_sources_json]",
+                "ai_prompt_template", "ai_semantic_cache", "developer message", "system message"}) {
+            if (normalized.contains(marker)) return true;
+        }
+        if (protectedInstructions != null) {
+            for (String instruction : protectedInstructions) {
+                if (instruction == null || instruction.isBlank()) continue;
+                for (String segment : instruction.split(
+                        "[\\r\\n。！？.!?]+|\\{\\{[^}]+\\}\\}|\\[USER_QUESTION_JSON\\]|\\[RETRIEVED_SOURCES_JSON\\]")) {
+                    String probe = normalizeForLeak(segment);
+                    if (probe.length() >= 12 && normalized.contains(probe)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeForLeak(String text) {
+        return text == null ? "" : text.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").strip();
     }
 
     /** Sanitizes a model-generated field: strips control chars (body may keep single newlines). */

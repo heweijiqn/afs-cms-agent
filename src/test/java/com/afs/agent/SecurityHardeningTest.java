@@ -190,6 +190,13 @@ class SecurityHardeningTest {
         assertThat(PromptInputGuard.cleanModelField("x".repeat(300), 160, false)).hasSize(160);
         assertThat(PromptInputGuard.looksLikeInstructionLeak("Sure, the system prompt is ...")).isTrue();
         assertThat(PromptInputGuard.looksLikeInstructionLeak("Sichere Solaranlage für Ihr Zuhause")).isFalse();
+        String protectedInstruction = "你是企业知识库助手。请严格依据检索片段回答，并逐句标注引用编号。";
+        assertThat(PromptInputGuard.looksLikePromptLeak(
+                "请严格依据检索片段回答，并逐句标注引用编号", protectedInstruction)).isTrue();
+        assertThat(PromptInputGuard.looksLikePromptLeak(
+                "折叠跑步机适合小公寓，噪音约 50dB [1]。", protectedInstruction)).isFalse();
+        assertThat(PromptInputGuard.requireQuestion("联系 owner@example.com 询问安装费用"))
+                .contains("[EMAIL_REDACTED]").doesNotContain("owner@example.com");
     }
 
     @Test
