@@ -57,11 +57,12 @@ class ApiResult:
 class CmsClient:
     def __init__(self, base: str = "http://127.0.0.1:9901",
                  name: str = "local-admin", secret: str | None = None,
-                 console: bool = True):
+                 console: bool = True, session: str | None = None):
         self.base = base.rstrip("/")
         self.name = name
         self.secret = secret if secret is not None else read_local_key()
         self.console = console
+        self.session = session
         self.last_headers: dict[str, str] = {}
 
     # ------------------------------------------------------------------ auth
@@ -73,6 +74,8 @@ class CmsClient:
         }
         if self.console:
             headers["admin-console"] = "1"
+        if self.session:
+            headers["admin-session"] = self.session
         if body_text is not None:
             headers["admin-body-signature-v2"] = hmac.new(
                 self.secret.encode("utf-8"), body_text.encode("utf-8"), hashlib.sha256).hexdigest()

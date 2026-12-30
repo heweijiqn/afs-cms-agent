@@ -687,29 +687,56 @@ class AdOverseasOpsService {
             List<Map<String,Object>> events=new ArrayList<>();
             List<Map<String,Object>> rules=listAutomationRules().stream().filter(r->Boolean.TRUE.equals(r.get("enabled"))).toList();
             int simulated=0,executed=0,skipped=0;
+            Map<String,Double> budgetByCampaign=new LinkedHashMap<>();
+            if(cmsData.isLocalWorkspace()) {
+                try {
+                    for(var row:db.queryForList("SELECT ad_resource_id, SUM(budget) AS budget FROM tiktok_ad_group_info WHERE status=1 GROUP BY ad_resource_id")) {
+                        budgetByCampaign.put(String.valueOf(row.get("ad_resource_id")),
+                                OverseasDataService.num(row,"budget"));
+                    }
+                } catch(Exception ignored) {
+                    // Some isolated tests do not create the TikTok ad-group table.
+                }
+            }
+            Map<String,List<CmsCampaignDataService.CampaignSummary>> campaignCache=new LinkedHashMap<>();
+            Map<String,Map<String,CmsCampaignDataService.CampaignDailySeries>> seriesCache=new LinkedHashMap<>();
             for(var rule:rules) {
                 JsonNode cond=parseObject(String.valueOf(rule.get("conditionJson")));
                 JsonNode params=parseObject(String.valueOf(rule.get("actionParamsJson")));
                 String platform=String.valueOf(rule.get("scopePlatform")), type=String.valueOf(rule.get("ruleType")), action=String.valueOf(rule.get("actionType"));
                 var zone=java.time.ZoneId.of(cond.path("timezone").asText("UTC"));
                 var today=LocalDate.now(zone);
-                for(var c:cmsData.listCampaigns("","ALL".equalsIgnoreCase(platform)?"":platform,250)) {
-                    if(!cmsData.hasPlatformObservation(c,today)){skipped++;continue;}
-                    // Day evidence is calendar-day data in the configured report timezone; no invented hourly precision.
-                    var evidence=cmsData.loadCampaignEvidence(c.campaignId(),c.site(),c.channel(),today.minusDays(7),today);
-                    if(evidence==null) {skipped++;continue;}
-                    var current=evidence.daily().stream().filter(d->d.date().equals(today)).findFirst().orElse(null);
+                String scope="ALL".equalsIgnoreCase(platform)?"":platform;
+                var scopedCampaigns=campaignCache.computeIfAbsent(scope,
+                        key->cmsData.listCampaigns("",key,CmsCampaignDataService.MAX_CAMPAIGN_ROWS));
+                var dailyByCampaign=seriesCache.computeIfAbsent(scope+"|"+today,
+                        key->cmsData.loadDailySeries(scopedCampaigns,today.minusDays(7),today));
+                boolean hasBulk=!dailyByCampaign.isEmpty();
+                for(var c:scopedCampaigns) {
+                    List<CmsReportSource.Day> daily;
+                    if(hasBulk) {
+                        var series=dailyByCampaign.get(c.campaignId());
+                        if(series==null||!series.platformDates().contains(today)){skipped++;continue;}
+                        daily=series.days();
+                    } else {
+                        if(!cmsData.hasPlatformObservation(c,today)){skipped++;continue;}
+                        // Day evidence is calendar-day data in the configured report timezone; no invented hourly precision.
+                        var evidence=cmsData.loadCampaignEvidence(c.campaignId(),c.site(),c.channel(),today.minusDays(7),today);
+                        if(evidence==null) {skipped++;continue;}
+                        daily=evidence.daily();
+                    }
+                    var current=daily.stream().filter(d->d.date().equals(today)).findFirst().orElse(null);
                     if(current==null) {skipped++;continue;}
                     double spend=current.spend().doubleValue(),revenue=current.revenue().doubleValue();
                     double roas=spend>0?revenue/spend:0;boolean matched=false; String reason="";
-                    var budgetRows=cmsData.isLocalWorkspace() && "TikTok".equalsIgnoreCase(c.platform())?db.queryForList("SELECT SUM(budget) AS budget FROM tiktok_ad_group_info WHERE ad_resource_id=? AND status=1",c.campaignId()):List.<Map<String,Object>>of();
-                    double budget=budgetRows.isEmpty()?0:OverseasDataService.num(budgetRows.get(0),"budget");
+                    double budget=cmsData.isLocalWorkspace() && "TikTok".equalsIgnoreCase(c.platform())
+                            ?budgetByCampaign.getOrDefault(c.campaignId(),0d):0;
                     switch(type) {
                         case "STOP_LOSS" -> { matched=spend>=cond.path("minSpend").asDouble(50)&&current.conversions()<=cond.path("maxConversions").asLong(0);reason="当日花费 "+spend+"，转化 "+current.conversions(); }
                         case "SCALE_UP" -> {matched=budget>0&&roas>=cond.path("minRoas").asDouble(1.3)&&spend/budget*100>=cond.path("minPacingPct").asDouble(85);reason="当日 ROAS "+roas+"，预算利用率 "+(budget>0?spend/budget*100:0)+"%";}
                         case "FATIGUE_ROTATE" -> {
-                            long pastImps=evidence.daily().stream().filter(d->d.date().isBefore(today)).mapToLong(CmsReportSource.Day::impressions).sum();
-                            long pastClicks=evidence.daily().stream().filter(d->d.date().isBefore(today)).mapToLong(CmsReportSource.Day::clicks).sum();
+                            long pastImps=daily.stream().filter(d->d.date().isBefore(today)).mapToLong(CmsReportSource.Day::impressions).sum();
+                            long pastClicks=daily.stream().filter(d->d.date().isBefore(today)).mapToLong(CmsReportSource.Day::clicks).sum();
                             double baseline=pastImps>0?(double)pastClicks/pastImps:0,ctr=current.impressions()>0?(double)current.clicks()/current.impressions():0;
                             matched=baseline>0&&current.impressions()>=cond.path("minImpressions").asInt(1000)&&(baseline-ctr)/baseline*100>=cond.path("ctrDeclinePct").asDouble(25);
                             reason="当日 CTR "+ctr+"，前 7 日基准 CTR "+baseline+"；缺少独立触达人数，未判断频次";

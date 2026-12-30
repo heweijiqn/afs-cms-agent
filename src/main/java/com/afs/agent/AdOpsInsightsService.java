@@ -266,7 +266,12 @@ class AdOpsInsightsService {
     }
 
     private Map<String, Object> computeBudgetPacing(String platform) {
-        List<CmsCampaignDataService.CampaignSummary> campaigns = activeCampaigns(platform);
+        List<CmsCampaignDataService.CampaignSummary> campaigns = activeCampaigns(platform).stream()
+                .filter(c -> nz(c.observedBudget()).signum() > 0 && nz(c.spend()).signum() > 0)
+                .toList();
+        java.time.LocalDate today = java.time.LocalDate.now();
+        var bulk = cmsData.loadDailySeries(campaigns, today, today);
+        boolean hasBulk = !bulk.isEmpty();
         int currentHour = LocalTime.now().getHour();
         double dayProgress = Math.max(0.18, Math.min(0.95, (currentHour + 0.5) / 24.0));
 
@@ -280,17 +285,22 @@ class AdOpsInsightsService {
         List<Map<String, Object>> items = new ArrayList<>();
         for (CmsCampaignDataService.CampaignSummary c : campaigns) {
             BigDecimal spend = nz(c.spend());
-            if (spend.signum() <= 0) continue;
-
             BigDecimal rev = nz(c.revenue());
             BigDecimal profit = rev.subtract(spend).setScale(2, RoundingMode.HALF_UP);
             double roas = rev.divide(spend, 4, RoundingMode.HALF_UP).doubleValue();
 
-            var evidence=cmsData.loadCampaignEvidence(c.campaignId(),c.site(),c.channel(),java.time.LocalDate.now(),java.time.LocalDate.now());
-            if(evidence==null || !cmsData.hasPlatformObservation(c,java.time.LocalDate.now())) continue;
             BigDecimal dailyBudget=nz(c.observedBudget());
-            if(dailyBudget.signum()<=0) continue;
-            BigDecimal todaySpend=evidence.daily().stream().map(CmsReportSource.Day::spend).reduce(BigDecimal.ZERO,BigDecimal::add);
+            List<CmsReportSource.Day> daily;
+            if (hasBulk) {
+                var series = bulk.get(c.campaignId());
+                if (series == null || !series.platformDates().contains(today)) continue;
+                daily = series.days();
+            } else {
+                var evidence=cmsData.loadCampaignEvidence(c.campaignId(),c.site(),c.channel(),today,today);
+                if(evidence==null || !cmsData.hasPlatformObservation(c,today)) continue;
+                daily=evidence.daily();
+            }
+            BigDecimal todaySpend=daily.stream().map(CmsReportSource.Day::spend).reduce(BigDecimal.ZERO,BigDecimal::add);
             BigDecimal remaining=dailyBudget.subtract(todaySpend).max(BigDecimal.ZERO).setScale(2,RoundingMode.HALF_UP);
             double spendProgress=todaySpend.doubleValue()/dailyBudget.doubleValue();
             double pacingRatio=spendProgress/dayProgress;

@@ -144,7 +144,7 @@ class AiEvalService {
         metrics.put("suite", name);
         metrics.put("cases", cases.size());
         metrics.put("passed", passed);
-        metrics.put("passRate", round3((double) passed / cases.size()));
+        metrics.put("passRate", round4((double) passed / cases.size()));
         metrics.put("avgKeywordRecall", round3(recallTotal / cases.size()));
         metrics.put("answerCases", answerCases);
         metrics.put("retrievalCases", retrievalCases);
@@ -324,6 +324,10 @@ class AiEvalService {
 
     private static double round3(double value) {
         return Math.round(value * 1000d) / 1000d;
+    }
+
+    private static double round4(double value) {
+        return Math.round(value * 10000d) / 10000d;
     }
 
     private List<GoldenCase> corpusCoverageCases(int target) {

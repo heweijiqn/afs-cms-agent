@@ -4,6 +4,18 @@ import {
   renderMarkdown, table, toast, toneBadge
 } from "./ui.js";
 
+function pctText(value: any) {
+  const scaled = Number(value || 0) * 100;
+  if (!Number.isFinite(scaled)) return "0%";
+  if (Math.abs(scaled - Math.round(scaled)) < 0.005) return `${Math.round(scaled)}%`;
+  return `${scaled.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}%`;
+}
+
+function passRateText(passed: any, cases: any) {
+  const total = Number(cases || 0);
+  return total > 0 ? pctText(Number(passed || 0) / total) : "0%";
+}
+
 /**
  * AI 能力中心：把只存在于 API 的 RAG / 向量库 / 语义缓存 / 队列 / 评测能力放到控制台里。
  *
@@ -213,12 +225,12 @@ export async function aiPlatform(target: HTMLElement, context: any, current: () 
     evalBox.innerHTML = '<div class="ai-clickable-table">' + table(
       ["运行", "评测集", "通过", "通过率", "平均延迟", "缓存", "时间", "操作"],
       visible.map((run: any) => {
-        const rate = run.cases ? Math.round((run.passed / run.cases) * 100) : 0;
+        const rate = run.cases ? (run.passed / run.cases) * 100 : 0;
         return [
           `<span class="mono">#${e(run.id)}</span>`,
           e(run.suite),
           `${e(run.passed)}/${e(run.cases)}`,
-          toneBadge(`${rate}%`, rate >= 80 ? "teal" : rate >= 60 ? "amber" : "red"),
+          toneBadge(passRateText(run.passed, run.cases), rate >= 80 ? "teal" : rate >= 60 ? "amber" : "red"),
           `${e(run.avg_latency_ms)} ms`,
           toneBadge("已关闭", "gray"),
           e(dateTime(run.ctime)),
@@ -386,18 +398,17 @@ export async function aiPlatform(target: HTMLElement, context: any, current: () 
       const metrics = detail.metrics || {};
       const cases = Number(metrics.cases ?? detail.cases ?? 0);
       const passed = Number(metrics.passed ?? detail.passed ?? 0);
-      const passRate = Number(metrics.passRate ?? (cases ? passed / cases : 0));
-      const pct = (value: any) => `${Math.round(Number(value || 0) * 100)}%`;
+      const passRate = cases ? passed / cases : Number(metrics.passRate ?? 0);
       const details = Array.isArray(metrics.details) ? metrics.details : [];
       const answerCases = Number(metrics.answerCases ?? cases);
       const retrievalCases = Number(metrics.retrievalCases ?? 0);
       content.innerHTML = `
         <div class="cards ai-detail-metrics">
-          ${metric("通过率", pct(passRate), `${passed}/${cases} 个用例通过`)}
-          ${metric("关键词召回", pct(metrics.avgKeywordRecall),
+          ${metric("通过率", pctText(passRate), `${passed}/${cases} 个用例通过`)}
+          ${metric("关键词召回", pctText(metrics.avgKeywordRecall),
             retrievalCases > 0 ? `${answerCases} 条回答质量 + ${retrievalCases} 条检索覆盖` : "回答命中期望事实关键词")}
-          ${metric("检索召回", pct(metrics.avgRetrievalRecall), `前 3 命中 ${pct(metrics.retrievalHitAt3)}`)}
-          ${metric("降级率", pct(metrics.degradedRate), `提示词 v${metrics.promptVersion ?? "—"}`)}
+          ${metric("检索召回", pctText(metrics.avgRetrievalRecall), `前 3 命中 ${pctText(metrics.retrievalHitAt3)}`)}
+          ${metric("降级率", pctText(metrics.degradedRate), `提示词 v${metrics.promptVersion ?? "—"}`)}
         </div>
         <div class="ai-detail-run-meta">
           ${toneBadge(detail.suite || metrics.suite || "评测集", "gray")}
@@ -428,8 +439,8 @@ export async function aiPlatform(target: HTMLElement, context: any, current: () 
             `<span class="mono">#${from + offset + 1}</span><br><strong>${e(item.question || "—")}</strong>`,
             e(item.site || "全库"),
             item.passed ? toneBadge("通过", "teal") : toneBadge("未通过", "red"),
-            pct(item.recall),
-            pct(item.retrievalRecall),
+            pctText(item.recall),
+            pctText(item.retrievalRecall),
             `${e(item.latencyMs ?? "—")} ms`,
             item.kind === "retrieval" ? toneBadge("检索覆盖", "gray") : e(item.mode || "—")
           ])
@@ -921,9 +932,8 @@ export async function aiPlatform(target: HTMLElement, context: any, current: () 
           return;
         }
         const latest = done.overview?.evalRuns?.[0] || {};
-        const rate = latest.cases ? Math.round((latest.passed / latest.cases) * 100) : 0;
         setActionStatus("success", "RAG 评测完成",
-          `${latest.passed ?? "—"}/${latest.cases ?? "—"} 通过（${rate}%）· 平均延迟 ${latest.avg_latency_ms ?? "—"} ms · 评测期间语义缓存已关闭。`);
+          `${latest.passed ?? "—"}/${latest.cases ?? "—"} 通过（${passRateText(latest.passed, latest.cases)}）· 平均延迟 ${latest.avg_latency_ms ?? "—"} ms · 评测期间语义缓存已关闭。`);
         toast("RAG 评测已完成");
       }, message => {
         setActionStatus("error", "RAG 评测失败", message);

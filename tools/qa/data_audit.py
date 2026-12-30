@@ -5,6 +5,8 @@ import collections
 import json
 import re
 import sys
+from datetime import date as calendar_date
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,7 +32,8 @@ while True:
         break
     chunk = (r.data or {}).get("list") or []
     rows.extend(chunk)
-    if len(chunk) < 100 or page >= 10:
+    total_size = (r.data or {}).get("totalSize")
+    if len(chunk) < 100 or (total_size is not None and len(rows) >= int(total_size)):
         break
     page += 1
 
@@ -97,7 +100,7 @@ if dup_channels:
     note("high", "channelId is shared by multiple campaigns (attribution collision)", dup_channels[:10])
 
 # agent campaign view vs ad_resource view
-agent_rows = c.get("/cms/agent/campaigns?limit=300").data.get("list") or []
+agent_rows = c.get("/cms/agent/campaigns?limit=10000").data.get("list") or []
 agent_spend = sum(float(x.get("spend") or 0) for x in agent_rows)
 raw_spend = sum(float(x.get("adSpend") or 0) for x in rows)
 print(f"agent view rows={len(agent_rows)} spend={agent_spend:.2f}; ad_resource spend={raw_spend:.2f}")
@@ -109,8 +112,15 @@ opts = c.get("/cms/console/maintenance/options")
 channels2 = (opts.data or {}).get("channels") or []
 dates = (opts.data or {}).get("dates") or []
 print("adsense channels", len(channels2), "dates", len(dates), dates[:3], dates[-3:])
-if dates and dates[0] != "2026-11-20":
-    note("low", "latest AdSense data date is stale", str(dates[0]))
+today = datetime.now(timezone(timedelta(hours=8))).date()
+if dates:
+    latest = calendar_date.fromisoformat(str(dates[0]))
+    lag_days = (today - latest).days
+    print("latest AdSense lag days", lag_days)
+    if lag_days > 3:
+        note("low", "latest AdSense data date is stale", f"{latest} ({lag_days} days behind {today})")
+    if lag_days < -1:
+        note("medium", "latest AdSense data date is in the future", f"{latest} vs {today}")
 if len(dates) and len(dates) < 14:
     note("medium", "less than 14 days of AdSense data", str(len(dates)))
 channel_country = collections.defaultdict(set)

@@ -165,6 +165,32 @@ try {
       (newNet.length ? ` http=${JSON.stringify(newNet).slice(0, 300)}` : ""));
   }
 
+  await cdp.eval(`location.hash = '#system'`);
+  await waitFor(() => cdp.eval(`
+    document.querySelectorAll('#main [data-module-action]').length >= 3 &&
+    document.querySelectorAll('#main .health-results tbody tr').length === 3
+  `), 12000).catch(() => null);
+  const systemActions = await cdp.eval(`document.querySelectorAll('#main [data-module-action]').length`);
+  const openedTools = [];
+  for (let index = 0; index < systemActions; index++) {
+    await cdp.eval(`document.querySelectorAll('#main [data-module-action]')[${index}]?.click()`);
+    const ready = await waitFor(() => cdp.eval(`
+      !!document.querySelector('#modal[open]') && !!document.querySelector('#modal form')
+    `), 5000).then(() => true).catch(() => false);
+    if (ready) {
+      openedTools.push(await cdp.eval(`(() => ({
+        title: (document.querySelector('#modal-title')?.innerText || '').trim(),
+        fields: document.querySelectorAll('#modal form input, #modal form select, #modal form textarea').length
+      }))()`));
+      await cdp.eval(`document.querySelector('#close-modal')?.click()`);
+      await waitFor(() => cdp.eval(`!document.querySelector('#modal[open]')`), 3000).catch(() => null);
+    }
+  }
+  check("system maintenance tools all open usable dialogs",
+    systemActions >= 3 && openedTools.length === systemActions &&
+    openedTools.every(tool => tool.title && tool.fields > 0),
+    JSON.stringify(openedTools));
+
   await cdp.eval(`location.hash = '#users'`);
   await waitFor(() => cdp.eval(`document.querySelectorAll('#main [data-user-row]').length > 0`), 12000).catch(() => null);
   const userAdmin = await cdp.eval(`(() => ({
@@ -432,6 +458,13 @@ try {
     historyPaging.indexRows > 0 && historyPaging.indexRows <= 5 &&
     /每页 5 条/.test(historyPaging.evalPager) && /每页 5 条/.test(historyPaging.indexPager),
     JSON.stringify(historyPaging));
+  const partialEvalRow = await cdp.eval(`(() => {
+    const row = Array.from(document.querySelectorAll('#ai-eval tbody tr'))
+      .find(item => /4999\\/5000/.test(item.innerText));
+    return row ? row.innerText : '';
+  })()`);
+  check("partial eval pass rate is not rounded up to 100%",
+    !partialEvalRow || partialEvalRow.includes("99.98%"), partialEvalRow.slice(0, 120));
   await cdp.eval(`document.querySelector('#ai-eval')?.closest('.panel')?.scrollIntoView({ block: 'start' })`);
   await sleep(350);
   await cdp.send("Page.captureScreenshot", { format: "png" })

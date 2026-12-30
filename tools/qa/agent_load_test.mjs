@@ -93,4 +93,7 @@ try {
   const autoCalls = requests().filter(u => u.includes("five-agent/run"));
   console.log(`\n${failed === 0 ? "ALL PASSED" : failed + " FAILED"} -> tools/qa/agent_load_test.mjs`);
   if (failed > 0) process.exitCode = 1;
-} finally { chrome.kill(); }
+} finally {
+  try { chrome.kill(); } catch { /* ignore */ }
+  process.exit(failed ? 1 : 0);
+}

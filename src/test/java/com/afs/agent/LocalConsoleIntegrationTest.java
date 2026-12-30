@@ -54,6 +54,7 @@ class LocalConsoleIntegrationTest {
     @Autowired MockMvc cms;
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate db;
+    @Autowired CmsCampaignDataService cmsData;
     @MockBean LocalWorkspaceData startup;
     @MockBean OpDailyReportService externalDailyReport;
 
@@ -167,6 +168,63 @@ class LocalConsoleIntegrationTest {
         assertThat(empty.at("/data/updated").asInt()).isZero();
         assertThat(db.queryForObject("SELECT roi FROM ad_resource WHERE ad_resource_id = 'synthetic-activity'",
                 Double.class)).isEqualTo(4);
+    }
+
+    @Test
+    void bulkDailySeriesMatchesPerCampaignEvidenceAndPreservesPlatformObservation() {
+        String day = "2025-02-03";
+        String channelA = "bulk-channel-a-20261230";
+        String channelB = "bulk-channel-b-20261230";
+        String reportA = "partner-pub-bulk-a:" + channelA;
+        String reportB = "partner-pub-bulk-b:" + channelB;
+        db.update("""
+                INSERT INTO adsense_channel(pub_id, channel_id, state)
+                VALUES ('pub-bulk-a', ?, 'PASS'), ('pub-bulk-b', ?, 'PASS')
+                """, channelA, channelB);
+        db.update("""
+                INSERT INTO ad_resource(ad_resource_id, campaign, channel_id, state, ad_platform)
+                VALUES ('bulk-a', 'Bulk A', ?, 'PASS', 'TikTok'),
+                       ('bulk-b', 'Bulk B', ?, 'PASS', 'TikTok')
+                """, channelA, channelB);
+        db.update("""
+                INSERT INTO tiktok_data(`date`, country_code, campaign_id, channel_id,
+                                        spend, impressions, clicks, conversion)
+                VALUES (?, 'US', 'bulk-a', ?, 12, 1000, 40, 5)
+                """, day, channelA);
+        db.update("""
+                INSERT INTO meta_data(`date`, country_code, campaign_id, channel_id,
+                                      spend, impressions, clicks, conversion)
+                VALUES (?, 'US', 'bulk-b', ?, 0, 0, 0, 0)
+                """, day, channelB);
+        db.update("""
+                INSERT INTO adsense_data(`date`, product_code, country_code, custom_channel_id,
+                                         ad_resource_id, estimated_earnings,
+                                         tt_spend, tt_impressions, tt_clicks, tt_conversion,
+                                         fb_spend, fb_impressions, fb_clicks, fb_conversion)
+                VALUES (?, 'AFS', 'US', ?, 'bulk-a', 21, 99, 50, 1, 1, 0, 0, 0, 0),
+                       (?, 'AFS', 'US', ?, 'missing-id', 14, 0, 0, 0, 0, 7, 1200, 30, 4)
+                """, day, reportA, day, reportB);
+
+        var campaigns = cmsData.listCampaigns("Bulk ", "", 10);
+        var bulk = cmsData.loadDailySeries(campaigns, java.time.LocalDate.parse(day),
+                java.time.LocalDate.parse(day));
+        assertThat(bulk).containsKeys("bulk-a", "bulk-b");
+        for (var campaign : campaigns) {
+            var single = cmsData.loadCampaignEvidence(campaign.campaignId(), campaign.site(),
+                    campaign.channel(), java.time.LocalDate.parse(day), java.time.LocalDate.parse(day));
+            assertThat(single).isNotNull();
+            assertThat(bulk.get(campaign.campaignId()).days()).isEqualTo(single.daily());
+            assertThat(bulk.get(campaign.campaignId()).platformDates())
+                    .contains(java.time.LocalDate.parse(day));
+        }
+        var dayA = bulk.get("bulk-a").days().get(0);
+        assertThat(dayA.spend()).isEqualByComparingTo("12");
+        assertThat(dayA.revenue()).isEqualByComparingTo("21");
+        var dayB = bulk.get("bulk-b").days().get(0);
+        assertThat(dayB.spend()).isEqualByComparingTo("7");
+        assertThat(dayB.impressions()).isEqualTo(1200);
+        assertThat(dayB.clicks()).isEqualTo(30);
+        assertThat(dayB.conversions()).isEqualTo(4);
     }
 
     /** The advisory agent now runs after the request commits; wait for the plan to be rewritten. */

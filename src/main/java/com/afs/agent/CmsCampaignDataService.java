@@ -30,6 +30,8 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 class CmsCampaignDataService {
     private static final Logger log = LoggerFactory.getLogger(CmsCampaignDataService.class);
+    /** Defensive ceiling for "scan all" callers; avoid silent top-N truncation while bounding memory. */
+    static final int MAX_CAMPAIGN_ROWS = 10_000;
 
     private final JdbcTemplate db;
     private final ObjectMapper json;
@@ -61,7 +63,7 @@ class CmsCampaignDataService {
 
     /** Lists campaigns available for 1-click AI optimization or Copilot search. */
     List<CampaignSummary> listCampaigns(String query, String platform, int limit) {
-        int safeLimit = Math.max(1, Math.min(limit <= 0 ? 30 : limit, 1000));
+        int safeLimit = Math.max(1, Math.min(limit <= 0 ? 30 : limit, MAX_CAMPAIGN_ROWS));
         if (!localWorkspace) {
             return scenarios.campaigns().stream()
                     .map(this::fromScenario)
@@ -146,7 +148,7 @@ class CmsCampaignDataService {
     List<CampaignSummary> listUnboundCampaigns(BigDecimal minSpend, String platform, int limit) {
         BigDecimal floor = minSpend == null ? BigDecimal.ZERO : minSpend;
         int safeLimit = Math.max(1, Math.min(limit <= 0 ? 25 : limit, 60));
-        return listCampaigns(null, platform, 250).stream()
+        return listCampaigns(null, platform, MAX_CAMPAIGN_ROWS).stream()
                 .filter(c -> !c.ruleBound())
                 .filter(c -> c.state() == null || "PASS".equalsIgnoreCase(c.state()))
                 .filter(c -> c.spend().compareTo(floor) >= 0)
@@ -587,6 +589,206 @@ class CmsCampaignDataService {
         return result;
     }
 
+    /**
+     * Loads daily evidence for a set of campaigns with five grouped queries instead of seven
+     * queries per campaign. Platform rows are attributed by campaign id or channel id, and
+     * AdSense revenue/fallback spend is merged with the same semantics as loadCampaignEvidence.
+     */
+    Map<String, CampaignDailySeries> loadDailySeries(List<CampaignSummary> campaigns,
+                                                     LocalDate start, LocalDate end) {
+        if (!localWorkspace || campaigns == null || campaigns.isEmpty()) return Map.of();
+
+        Map<String, List<CampaignSummary>> byCampaign = new LinkedHashMap<>();
+        Map<String, List<CampaignSummary>> byChannel = new LinkedHashMap<>();
+        Map<String, Map<LocalDate, DailyAccumulator>> accumulators = new LinkedHashMap<>();
+        Map<String, Set<LocalDate>> platformDates = new LinkedHashMap<>();
+        Set<String> campaignIds = new LinkedHashSet<>();
+        Set<String> channels = new LinkedHashSet<>();
+        for (CampaignSummary c : campaigns) {
+            accumulators.put(c.campaignId(), new LinkedHashMap<>());
+            platformDates.put(c.campaignId(), new LinkedHashSet<>());
+            if (c.campaignId() != null && !c.campaignId().isBlank()) {
+                campaignIds.add(c.campaignId());
+                byCampaign.computeIfAbsent(c.campaignId(), k -> new ArrayList<>()).add(c);
+            }
+            if (c.channel() != null && !c.channel().isBlank()) {
+                channels.add(c.channel());
+                byChannel.computeIfAbsent(c.channel(), k -> new ArrayList<>()).add(c);
+            }
+        }
+        if (campaignIds.isEmpty() && channels.isEmpty()) return Map.of();
+
+        try {
+            String campaignIn = campaignIds.isEmpty() ? "" : "campaign_id IN ("
+                    + String.join(",", java.util.Collections.nCopies(campaignIds.size(), "?")) + ")";
+            String channelIn = channels.isEmpty() ? "" : "channel_id IN ("
+                    + String.join(",", java.util.Collections.nCopies(channels.size(), "?")) + ")";
+            String identityPredicate = campaignIn.isEmpty() ? channelIn
+                    : (channelIn.isEmpty() ? campaignIn : "(" + campaignIn + " OR " + channelIn + ")");
+
+            for (String table : List.of("tiktok_data", "taboola_data", "google_data", "meta_data")) {
+                List<Object> args = new ArrayList<>();
+                args.add(start == null ? null : start.toString());
+                args.add(start == null ? null : start.toString());
+                args.add(end == null ? null : end.toString());
+                args.add(end == null ? null : end.toString());
+                args.addAll(campaignIds);
+                args.addAll(channels);
+                var rows = db.queryForList("""
+                        SELECT campaign_id, channel_id, `date`, SUM(spend) AS spend,
+                               SUM(impressions) AS impressions, SUM(clicks) AS clicks,
+                               SUM(conversion) AS conversions,
+                               MAX(CASE WHEN conversion IS NOT NULL THEN 1 ELSE 0 END) AS has_observation
+                        FROM %s
+                        WHERE (? IS NULL OR `date` >= ?) AND (? IS NULL OR `date` <= ?)
+                          AND %s
+                        GROUP BY campaign_id, channel_id, `date`
+                        """.formatted(table, identityPredicate), args.toArray());
+                for (var row : rows) {
+                    LocalDate day = parseDate(str(row.get("date"), ""));
+                    if (day == null) continue;
+                    Set<String> targets = new LinkedHashSet<>();
+                    for (CampaignSummary c : byCampaign.getOrDefault(
+                            str(row.get("campaign_id"), ""), List.of())) {
+                        targets.add(c.campaignId());
+                    }
+                    for (CampaignSummary c : byChannel.getOrDefault(
+                            str(row.get("channel_id"), ""), List.of())) {
+                        targets.add(c.campaignId());
+                    }
+                    boolean observed = num(row.get("has_observation")) > 0;
+                    for (String id : targets) {
+                        var acc = accumulators.get(id).computeIfAbsent(day, k -> new DailyAccumulator());
+                        acc.spend += num(row.get("spend"));
+                        acc.impressions += Math.round(num(row.get("impressions")));
+                        acc.clicks += Math.round(num(row.get("clicks")));
+                        acc.conversions += Math.round(num(row.get("conversions")));
+                        if (observed) platformDates.get(id).add(day);
+                    }
+                }
+            }
+
+            Map<String, String> customIdToChannel = new LinkedHashMap<>();
+            Set<String> resolvedChannels = new LinkedHashSet<>();
+            if (!channels.isEmpty()) {
+                List<Object> channelArgs = new ArrayList<>(channels);
+                String placeholders = String.join(",",
+                        java.util.Collections.nCopies(channels.size(), "?"));
+                var channelRows = db.queryForList("""
+                        SELECT channel_id, CONCAT('partner-', pub_id, ':', channel_id) AS custom_id
+                        FROM adsense_channel WHERE channel_id IN (""" + " " + placeholders + ")",
+                        channelArgs.toArray());
+                for (var row : channelRows) {
+                    String channel = str(row.get("channel_id"), "");
+                    String customId = str(row.get("custom_id"), "");
+                    if (!channel.isBlank() && !customId.isBlank()) {
+                        customIdToChannel.put(customId, channel);
+                        resolvedChannels.add(channel);
+                    }
+                }
+            }
+
+            List<Object> adsenseArgs = new ArrayList<>();
+            adsenseArgs.add(start == null ? null : start.toString());
+            adsenseArgs.add(start == null ? null : start.toString());
+            adsenseArgs.add(end == null ? null : end.toString());
+            adsenseArgs.add(end == null ? null : end.toString());
+            List<String> matches = new ArrayList<>();
+            if (!campaignIds.isEmpty()) {
+                matches.add("ad_resource_id IN ("
+                        + String.join(",", java.util.Collections.nCopies(campaignIds.size(), "?")) + ")");
+                adsenseArgs.addAll(campaignIds);
+            }
+            if (!customIdToChannel.isEmpty()) {
+                matches.add("custom_channel_id IN ("
+                        + String.join(",", java.util.Collections.nCopies(customIdToChannel.size(), "?")) + ")");
+                adsenseArgs.addAll(customIdToChannel.keySet());
+            }
+            for (String channel : channels) {
+                if (!resolvedChannels.contains(channel)) {
+                    matches.add("custom_channel_id LIKE ?");
+                    adsenseArgs.add("%:" + channel);
+                }
+            }
+            if (!matches.isEmpty()) {
+                var adsenseRows = db.queryForList("""
+                        SELECT ad_resource_id, custom_channel_id, `date`,
+                               SUM(estimated_earnings) AS revenue,
+                               SUM(COALESCE(tt_spend, 0) + COALESCE(tb_spend, 0)
+                                   + COALESCE(gg_spend, 0) + COALESCE(fb_spend, 0)) AS fallback_spend,
+                               SUM(COALESCE(tt_impressions, 0) + COALESCE(tb_impressions, 0)
+                                   + COALESCE(gg_impressions, 0) + COALESCE(fb_impressions, 0)) AS fallback_imp,
+                               SUM(COALESCE(tt_clicks, 0) + COALESCE(tb_clicks, 0)
+                                   + COALESCE(gg_clicks, 0) + COALESCE(fb_clicks, 0)) AS fallback_clicks,
+                               SUM(COALESCE(tt_conversion, 0) + COALESCE(tb_conversion, 0)
+                                   + COALESCE(gg_conversion, 0) + COALESCE(fb_conversion, 0)) AS fallback_conv
+                        FROM adsense_data
+                        WHERE status = 1
+                          AND (? IS NULL OR `date` >= ?) AND (? IS NULL OR `date` <= ?)
+                          AND (""" + " " + String.join(" OR ", matches) + """
+                        )
+                        GROUP BY ad_resource_id, custom_channel_id, `date`
+                        """,
+                        adsenseArgs.toArray());
+                for (var row : adsenseRows) {
+                    LocalDate day = parseDate(str(row.get("date"), ""));
+                    if (day == null) continue;
+                    Set<String> targets = new LinkedHashSet<>();
+                    for (CampaignSummary c : byCampaign.getOrDefault(
+                            str(row.get("ad_resource_id"), ""), List.of())) {
+                        targets.add(c.campaignId());
+                    }
+                    String customId = str(row.get("custom_channel_id"), "");
+                    String channel = customIdToChannel.get(customId);
+                    if (channel == null && !customId.isBlank()) {
+                        int separator = customId.lastIndexOf(':');
+                        if (separator >= 0 && separator + 1 < customId.length()) {
+                            channel = customId.substring(separator + 1);
+                        }
+                    }
+                    for (CampaignSummary c : byChannel.getOrDefault(
+                            channel == null ? "" : channel, List.of())) {
+                        targets.add(c.campaignId());
+                    }
+                    for (String id : targets) {
+                        var acc = accumulators.get(id).computeIfAbsent(day, k -> new DailyAccumulator());
+                        acc.revenue += num(row.get("revenue"));
+                        acc.fallbackSpend += num(row.get("fallback_spend"));
+                        acc.fallbackImpressions += Math.round(num(row.get("fallback_imp")));
+                        acc.fallbackClicks += Math.round(num(row.get("fallback_clicks")));
+                        acc.fallbackConversions += Math.round(num(row.get("fallback_conv")));
+                    }
+                }
+            }
+        } catch (Exception failure) {
+            log.warn("Bulk daily evidence aggregation failed, falling back to per-campaign reads: {}",
+                    failure.getMessage());
+            return Map.of();
+        }
+
+        Map<String, CampaignDailySeries> result = new LinkedHashMap<>();
+        for (CampaignSummary c : campaigns) {
+            List<CmsReportSource.Day> days = accumulators.get(c.campaignId()).entrySet().stream()
+                    .sorted(Map.Entry.comparingByKey())
+                    .map(entry -> {
+                        LocalDate day = entry.getKey();
+                        DailyAccumulator acc = entry.getValue();
+                        if (acc.spend <= 0 && acc.fallbackSpend > 0) {
+                            acc.spend = acc.fallbackSpend;
+                            acc.impressions = Math.max(acc.impressions, acc.fallbackImpressions);
+                            acc.clicks = Math.max(acc.clicks, acc.fallbackClicks);
+                            acc.conversions = Math.max(acc.conversions, acc.fallbackConversions);
+                        }
+                        long clicks = Math.min(acc.clicks, Math.max(acc.impressions, acc.clicks));
+                        long conversions = Math.min(acc.conversions, clicks);
+                        return new CmsReportSource.Day(day, bd(acc.spend), bd(acc.revenue),
+                                Math.max(acc.impressions, clicks), clicks, conversions);
+                    }).toList();
+            result.put(c.campaignId(), new CampaignDailySeries(days, platformDates.get(c.campaignId())));
+        }
+        return result;
+    }
+
     /** Country breakdown specifically for the countryBreakdown() tool. */
     List<Map<String, Object>> getCountryBreakdown(String campaignId, String channel, LocalDate start, LocalDate end) {
         if (!localWorkspace) {
@@ -692,7 +894,7 @@ class CmsCampaignDataService {
 
     /** Account-wide portfolio summary for Copilot & Overview. */
     Map<String, Object> getPortfolioOverview() {
-        List<CampaignSummary> all = listCampaigns(null, null, 100);
+        List<CampaignSummary> all = listCampaigns(null, null, MAX_CAMPAIGN_ROWS);
         BigDecimal totalSpend = BigDecimal.ZERO;
         BigDecimal totalRevenue = BigDecimal.ZERO;
         Map<String, double[]> byPlatform = new LinkedHashMap<>();
@@ -747,7 +949,7 @@ class CmsCampaignDataService {
     Map<String, Object> scanAnomalies(BigDecimal targetRoas, BigDecimal minSpend) {
         BigDecimal target = targetRoas == null ? new BigDecimal("1.25") : targetRoas;
         BigDecimal floor = minSpend == null ? new BigDecimal("30.00") : minSpend;
-        List<CampaignSummary> all = listCampaigns(null, null, 250).stream()
+        List<CampaignSummary> all = listCampaigns(null, null, MAX_CAMPAIGN_ROWS).stream()
                 .filter(c -> c.state() == null || "PASS".equalsIgnoreCase(c.state()))
                 .toList();
         List<AnomalyItem> criticalItems = new ArrayList<>();
@@ -1137,10 +1339,16 @@ class CmsCampaignDataService {
     private static final class DailyAccumulator {
         double spend;
         double revenue;
+        double fallbackSpend;
         long impressions;
         long clicks;
         long conversions;
+        long fallbackImpressions;
+        long fallbackClicks;
+        long fallbackConversions;
     }
+
+    record CampaignDailySeries(List<CmsReportSource.Day> days, Set<LocalDate> platformDates) {}
 
     record CampaignPackage(OptimizationWorkflow.Input input, CmsReportSource.Campaign evidence) {}
 

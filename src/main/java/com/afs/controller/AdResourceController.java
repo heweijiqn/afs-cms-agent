@@ -90,7 +90,13 @@ public class AdResourceController {
         List<AdResource> adResourceList = adResourceMapper.getListByQuery(request.getChannelId(),
                 request.getAdResourceId(), request.getArticleId(), partner, request.getAm(), request.getAdPlatform(),
                 request.getSite(), request.getState(), request.getCampaign(), orderParam, orderDirection, offset, page.size);
-        page.list = adResourceList.stream().map(e -> toAdResourceVO(e)).collect(Collectors.toList());
+        List<Long> ruleIds = adResourceList.stream().map(AdResource::getRuleId)
+                .filter(id -> id != null && id != 0).distinct().toList();
+        Map<Long, String> ruleNames = ruleIds.isEmpty() ? Collections.emptyMap()
+                : adResourceRuleMapper.getByIds(ruleIds).stream()
+                .collect(Collectors.toMap(AdResourceRule::getId,
+                        rule -> StringUtils.defaultString(rule.getName()), (first, ignored) -> first));
+        page.list = adResourceList.stream().map(e -> toAdResourceVO(e, ruleNames)).collect(Collectors.toList());
 
         page.totalSize = adResourceMapper.countByQuery(request.getChannelId(), request.getAdResourceId(), request.getArticleId(),
                 partner, request.getAm(), request.getAdPlatform(), request.getSite(), request.getState(), request.getCampaign());
@@ -178,7 +184,7 @@ public class AdResourceController {
         public Date utime;
     }
 
-    private AdResourceVO toAdResourceVO(AdResource e) {
+    private AdResourceVO toAdResourceVO(AdResource e, Map<Long, String> ruleNames) {
         AdResourceVO adResourceVO = new AdResourceVO();
         adResourceVO.setId(e.getId());
         adResourceVO.setAdResourceId(e.getAdResourceId());
@@ -197,8 +203,7 @@ public class AdResourceController {
         adResourceVO.setAdAccount(e.getAdAccount());
         if (e.getRuleId() != null && e.getRuleId() != 0) {
             adResourceVO.setRuleId(e.getRuleId());
-            AdResourceRule adResourceRule = adResourceRuleMapper.getById(e.getRuleId());
-            adResourceVO.setRuleName(adResourceRule != null ? adResourceRule.getName() : "");
+            adResourceVO.setRuleName(ruleNames.getOrDefault(e.getRuleId(), ""));
         }
         adResourceVO.setMediaList(StringUtils.isNotBlank(e.getMediaList()) ? JsonUtils.toList(e.getMediaList(), String.class) : new ArrayList<>());
         adResourceVO.setState(e.getState());

@@ -66,6 +66,12 @@ public interface AdResourceRuleMapper {
     AdResourceRule getById(@Param("id") Long id);
 
     @Select("<script>" +
+            "select id, name from " + Table +
+            " where id in (<foreach collection='ids' item='id' separator=','>#{id}</foreach>)" +
+            "</script>")
+    List<AdResourceRule> getByIds(@Param("ids") List<Long> ids);
+
+    @Select("<script>" +
             "select count(1) from " + Table +
             "<where>" +
             " status = 1" +

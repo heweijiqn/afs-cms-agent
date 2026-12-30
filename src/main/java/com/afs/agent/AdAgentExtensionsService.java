@@ -545,10 +545,30 @@ class AdAgentExtensionsService {
 
     List<Map<String,Object>> detectFatiguedCampaigns() {
         List<Map<String,Object>> result=new ArrayList<>();
-        for(var c:cmsData.listCampaigns("","",120)) {
-            var evidence=cmsData.loadCampaignEvidence(c.campaignId(),c.site(),c.channel(),null,null);
-            if(evidence==null||evidence.daily().size()<3)continue;
-            var daily=evidence.daily().stream().sorted(Comparator.comparing(CmsReportSource.Day::date)).toList();
+        var campaigns=cmsData.listCampaigns("","",CmsCampaignDataService.MAX_CAMPAIGN_ROWS);
+        LocalDate latest=null;
+        for(var c:campaigns) {
+            try {
+                LocalDate date=LocalDate.parse(c.dataDate());
+                if(latest==null||date.isAfter(latest))latest=date;
+            } catch(Exception ignored) {
+                // Campaigns without a dated workspace window use the per-campaign fallback.
+            }
+        }
+        var bulk=latest==null?Map.<String,CmsCampaignDataService.CampaignDailySeries>of()
+                :cmsData.loadDailySeries(campaigns,latest.minusDays(30),latest);
+        boolean hasBulk=!bulk.isEmpty();
+        for(var c:campaigns) {
+            List<CmsReportSource.Day> raw;
+            if(hasBulk) {
+                var series=bulk.get(c.campaignId());
+                raw=series==null?List.of():series.days();
+            } else {
+                var evidence=cmsData.loadCampaignEvidence(c.campaignId(),c.site(),c.channel(),null,null);
+                raw=evidence==null?List.of():evidence.daily();
+            }
+            if(raw.size()<3)continue;
+            var daily=raw.stream().sorted(Comparator.comparing(CmsReportSource.Day::date)).toList();
             var last=daily.get(daily.size()-1);
             var baseline=daily.stream().filter(d->d.date().isBefore(last.date())&&!d.date().isBefore(last.date().minusDays(7))).toList();
             long impressions=baseline.stream().mapToLong(CmsReportSource.Day::impressions).sum(),clicks=baseline.stream().mapToLong(CmsReportSource.Day::clicks).sum();
@@ -844,7 +864,8 @@ class AdAgentExtensionsService {
                 """);
 
         Map<String, CmsCampaignDataService.CampaignSummary> campMap = new LinkedHashMap<>();
-        for (CmsCampaignDataService.CampaignSummary c : cmsData.listCampaigns("", "", 200)) {
+        for (CmsCampaignDataService.CampaignSummary c : cmsData.listCampaigns("", "",
+                CmsCampaignDataService.MAX_CAMPAIGN_ROWS)) {
             campMap.put(c.campaignId(), c);
         }
 
