@@ -26,9 +26,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * This component adds, once per calendar day (deterministically, so MySQL and H2 make the same
  * additions):
  * <ul>
- *   <li>1–3 new campaigns with a fresh article, creative, ad copy, rule binding and report rows;</li>
- *   <li>1–2 standalone editorial articles (content grows faster than the campaign book);</li>
- *   <li>2–5 new user feedback entries;</li>
+ *   <li>10–30 new campaigns with a fresh article, creative, ad copy, rule binding and report rows;</li>
+ *   <li>10–20 standalone editorial articles (content grows faster than the campaign book);</li>
+ *   <li>20–50 new user feedback entries;</li>
  *   <li>current account-balance snapshots, landing-page observations and acquisition cohorts
  *       (replacing the old frozen/QA-imported observation rows).</li>
  * </ul>
@@ -272,19 +272,19 @@ class WorkspaceDailyExpansion {
 
     // ------------------------------------------------------------------ campaigns, articles, feedback
 
-    /** New campaigns launched on a calendar date (1..3, deterministic across engines). */
+    /** New campaigns launched on a calendar date (10..30, deterministic across engines). */
     static int dailyCampaignCount(LocalDate day) {
-        return 1 + Math.floorMod(day.toEpochDay() * 17 + 5, 3);
+        return (1 + Math.floorMod(day.toEpochDay() * 17 + 5, 3)) * 10;
     }
 
-    /** Standalone editorial articles published on a date (1..2), in addition to campaign articles. */
+    /** Standalone editorial articles published on a date (10..20), in addition to campaign articles. */
     static int dailyExtraArticleCount(LocalDate day) {
-        return 1 + Math.floorMod(day.toEpochDay() * 29 + 3, 2);
+        return (1 + Math.floorMod(day.toEpochDay() * 29 + 3, 2)) * 10;
     }
 
-    /** New reader feedback entries recorded on a date (2..5). */
+    /** New reader feedback entries recorded on a date (20..50). */
     static int dailyFeedbackCount(LocalDate day) {
-        return 2 + Math.floorMod(day.toEpochDay() * 31 + 7, 4);
+        return (2 + Math.floorMod(day.toEpochDay() * 31 + 7, 4)) * 10;
     }
 
     private Map<String, Object> growContentAndFeedback(LocalDate today) {

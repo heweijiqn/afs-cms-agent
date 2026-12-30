@@ -72,9 +72,9 @@ class WorkspaceWordingTest {
             int articles = WorkspaceDailyExpansion.dailyExtraArticleCount(day);
             int feedback = WorkspaceDailyExpansion.dailyFeedbackCount(day);
             assertThat(campaigns).isEqualTo(WorkspaceDailyExpansion.dailyCampaignCount(day));
-            assertThat(campaigns).isBetween(1, 3);
-            assertThat(articles).isBetween(1, 2);
-            assertThat(feedback).isBetween(2, 5);
+            assertThat(campaigns).isBetween(10, 30);
+            assertThat(articles).isBetween(10, 20);
+            assertThat(feedback).isBetween(20, 50);
             campaignCounts.add(campaigns);
             articleCounts.add(articles);
             feedbackCounts.add(feedback);
