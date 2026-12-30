@@ -1533,9 +1533,20 @@ final class PlatformEconomics {
 
     /** Daily series for an explicit sequence so campaigns added later get their own economics. */
     static List<DailyRow> generateDailySeries(int siteIndex, int slot, LocalDate start, int days, int sequence) {
+        return generateDailySeries(siteIndex, slot, start, days, sequence, start);
+    }
+
+    /**
+     * Generates a stable calendar series. Per-day noise is keyed by campaign sequence and actual
+     * date, so extending a campaign by one day produces the same value as generating the whole
+     * range in one pass. {@code campaignStart} anchors launch learning and pacing curves.
+     */
+    static List<DailyRow> generateDailySeries(int siteIndex, int slot, LocalDate start, int days, int sequence,
+                                              LocalDate campaignStart) {
         VerticalSpec v = vertical(siteIndex);
         CountrySpec c = countryForSiteSlot(siteIndex, slot);
         int seq = sequence;
+        LocalDate anchor = campaignStart == null ? start : campaignStart;
         Random rng = new Random(20261121L + seq * 997L + siteIndex * 13L);
 
         // Platform base economics (2025-2026 overseas AFS arbitrage).
@@ -1618,7 +1629,7 @@ final class PlatformEconomics {
             default -> -0.028;
         };
         boolean midFlightCut = Math.floorMod(seq, 11) == 0;
-        int cutDay = midFlightCut ? 8 + rng.nextInt(Math.max(1, days - 8)) : -1;
+        int cutDay = midFlightCut ? 8 + rng.nextInt(22) : -1;
         // Not every campaign is a perfectly budgeted, evenly delivered build: budgets drift,
         // a few days lose tracking, a few get a short spike, and new launches learn slowly.
         double budgetProfile = 0.72 + rng.nextDouble() * 0.70;
@@ -1639,6 +1650,7 @@ final class PlatformEconomics {
         for (int d = 0; d < days; d++) {
             LocalDate date = start.plusDays(d);
             if (!deliversOn(siteIndex, slot, date)) continue;
+            long age = ChronoUnit.DAYS.between(anchor, date);
             DayOfWeek dow = date.getDayOfWeek();
             boolean weekend = dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY;
             double dowVol = weekend
@@ -1648,19 +1660,26 @@ final class PlatformEconomics {
                     ? (businessCategory ? 0.95 : 1.02)
                     : 1.01;
 
-            boolean paused = midFlightCut && d >= cutDay;
-            double trendVol = 1.0 + pacingTrend * (d - days / 2.0);
-            double volNoise = 0.92 + rng.nextDouble() * 0.16;
-            double cpcNoise = 0.95 + rng.nextDouble() * 0.10;
-            double cpmNoise = 0.92 + rng.nextDouble() * 0.16;
-            double ctrNoise = 0.94 + rng.nextDouble() * 0.12;
-            double roasNoise = 0.93 + rng.nextDouble() * 0.14;
+            boolean paused = midFlightCut && age >= cutDay;
+            double trendAge = Math.max(-14.0, Math.min(21.0, age - 7.0));
+            double trendVol = clamp(1.0 + pacingTrend * trendAge, 0.72, 1.28);
+            double volNoise = 0.92 + dayNoise(date, seq, 1) * 0.16;
+            double cpcNoise = 0.95 + dayNoise(date, seq, 2) * 0.10;
+            double cpmNoise = 0.92 + dayNoise(date, seq, 3) * 0.16;
+            double ctrNoise = 0.94 + dayNoise(date, seq, 4) * 0.12;
+            double roasNoise = 0.93 + dayNoise(date, seq, 5) * 0.14;
+            // A shared market curve prevents every campaign from averaging back to the same
+            // seven-day total: each calendar week and day has a portfolio-wide demand shift.
+            double marketWeek = 0.84 + dayNoise(date.with(DayOfWeek.MONDAY), -7, 71) * 0.32;
+            double marketDay = 0.94 + dayNoise(date, -11, 73) * 0.12;
+            double marketRoas = 0.94 + dayNoise(date, -13, 79) * 0.12;
 
-            double rawSpend = baseDailySpend * c.volMult() * scaleMult * dowVol * trendVol * volNoise * budgetProfile;
+            double rawSpend = baseDailySpend * c.volMult() * scaleMult * dowVol * trendVol * volNoise
+                    * budgetProfile * marketWeek * marketDay;
             // A cut campaign keeps a trickle of delivery instead of dropping to exactly zero.
             if (paused) rawSpend *= 0.18;
-            if (d == outageDay) rawSpend *= 0.16;
-            if (d == spikeDay) rawSpend *= 2.1;
+            if (age == outageDay) rawSpend *= 0.16;
+            if (age == spikeDay) rawSpend *= 2.1;
             rawSpend = Math.max(24.0, rawSpend);
 
             double dayCpc = baseCpc * c.cpcMult() * campaignCpcFactor * cpcNoise * cpcEfficiency
@@ -1674,24 +1693,25 @@ final class PlatformEconomics {
             long adImpressions = Math.max(adClicks * 2L, Math.round(adSpend.doubleValue() / Math.max(0.6, dayCpm) * 1000));
 
             // Two-click AFS funnel (monotonically decreasing: adClicks >= funnelImp >= funnelClicks >= serpImp >= afsClicks)
-            long funnelImp = clampLong(Math.round(adClicks * clamp(baseLpLoad + (rng.nextDouble() - 0.5) * 0.03, 0.76, 0.91)),
+            long funnelImp = clampLong(Math.round(adClicks * clamp(baseLpLoad + (dayNoise(date, seq, 6) - 0.5) * 0.03, 0.76, 0.91)),
                     1L, adClicks);
-            long funnelClicks = clampLong(Math.round(funnelImp * clamp(baseRsCtr + (rng.nextDouble() - 0.5) * 0.04, 0.36, 0.68)),
+            long funnelClicks = clampLong(Math.round(funnelImp * clamp(baseRsCtr + (dayNoise(date, seq, 7) - 0.5) * 0.04, 0.36, 0.68)),
                     1L, funnelImp);
-            long serpImp = clampLong(Math.round(funnelClicks * clamp(baseSerpMatch + (rng.nextDouble() - 0.5) * 0.02, 0.89, 0.99)),
+            long serpImp = clampLong(Math.round(funnelClicks * clamp(baseSerpMatch + (dayNoise(date, seq, 8) - 0.5) * 0.02, 0.89, 0.99)),
                     1L, funnelClicks);
-            long afsClicks = clampLong(Math.round(serpImp * clamp(baseSerpCtr + (rng.nextDouble() - 0.5) * 0.05, 0.45, 0.82)),
+            long afsClicks = clampLong(Math.round(serpImp * clamp(baseSerpCtr + (dayNoise(date, seq, 9) - 0.5) * 0.05, 0.45, 0.82)),
                     1L, serpImp);
 
             // Pixel S2S conversions track SERP paid clicks closely -> riskValue = afsClicks / adConversions ~ 0.95 - 1.08.
-            double pixelMatch = clamp(0.94 + rng.nextDouble() * 0.12, 0.94, 1.06);
+            double pixelMatch = clamp(0.94 + dayNoise(date, seq, 10) * 0.12, 0.94, 1.06);
             long adConversions = clampLong(Math.round(afsClicks * pixelMatch * conversionEfficiency), 1L, adClicks);
 
             double roasAdjust = 1.0;
-            if (learningPhase && d < 3) roasAdjust *= 0.82;
-            if (d == spikeDay) roasAdjust *= 0.82;
-            if (d == outageDay) roasAdjust *= 1.04;
-            double dayRoas = clamp((targetBaseRoas + dailyRoasSlope * (d - days / 2.0)) * dowRpm * roasNoise * roasAdjust,
+            if (learningPhase && age >= 0 && age < 3) roasAdjust *= 0.82;
+            if (age == spikeDay) roasAdjust *= 0.82;
+            if (age == outageDay) roasAdjust *= 1.04;
+            double dayRoas = clamp((targetBaseRoas + dailyRoasSlope * trendAge) * dowRpm * roasNoise
+                            * roasAdjust * marketRoas,
                     0.50, 1.90);
             BigDecimal revenue = adSpend.multiply(BigDecimal.valueOf(dayRoas)).setScale(2, RoundingMode.HALF_UP);
 
@@ -1703,6 +1723,11 @@ final class PlatformEconomics {
                     funnelImp, funnelClicks, serpImp, afsClicks, revenue, rpc, afsCtr, funnelRpm));
         }
         return rows;
+    }
+
+    private static double dayNoise(LocalDate date, int sequence, long channel) {
+        long seed = 20261121L + sequence * 997L + date.toEpochDay() * 1_000_003L + channel * 9_176L;
+        return new Random(seed).nextDouble();
     }
 
     static CampaignTotals summarize(List<DailyRow> rows) {

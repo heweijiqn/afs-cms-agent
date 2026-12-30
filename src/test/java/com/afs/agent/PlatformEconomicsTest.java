@@ -101,4 +101,33 @@ class PlatformEconomicsTest {
         assertThat(core).isGreaterThan(40);
         assertThat(underperforming).isGreaterThan(25);
     }
+
+    @Test
+    void dailyValuesStayStableAcrossRequestWindowsAndDoNotRepeatEachWeek() {
+        int site = 0;
+        int slot = 0;
+        int sequence = site * PlatformEconomics.SLOTS_PER_SITE + slot;
+        LocalDate campaignStart = LocalDate.of(2026, 10, 1);
+        List<PlatformEconomics.DailyRow> full = PlatformEconomics.generateDailySeries(
+                site, slot, campaignStart, 70, sequence, campaignStart);
+        assertThat(full).isNotEmpty();
+
+        // Regenerating a single appended day must match the value from the full historical run.
+        var sample = full.get(full.size() - 1);
+        var oneDay = PlatformEconomics.generateDailySeries(
+                site, slot, sample.date(), 1, sequence, campaignStart);
+        assertThat(oneDay).hasSize(1);
+        assertThat(oneDay.get(0).adSpend()).isEqualByComparingTo(sample.adSpend());
+        assertThat(oneDay.get(0).grossRevenue()).isEqualByComparingTo(sample.grossRevenue());
+        assertThat(oneDay.get(0).adClicks()).isEqualTo(sample.adClicks());
+
+        // Non-overlapping calendar weeks must not collapse to one repeated portfolio value.
+        List<BigDecimal> weeklySpend = new java.util.ArrayList<>();
+        for (int week = 0; week < 8; week++) {
+            LocalDate from = campaignStart.plusWeeks(week);
+            var rows = PlatformEconomics.generateDailySeries(site, slot, from, 7, sequence, campaignStart);
+            weeklySpend.add(PlatformEconomics.summarize(rows).adSpend());
+        }
+        assertThat(new HashSet<>(weeklySpend).size()).isGreaterThanOrEqualTo(6);
+    }
 }

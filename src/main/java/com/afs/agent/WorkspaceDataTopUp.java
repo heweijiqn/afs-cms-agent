@@ -5,6 +5,7 @@ import java.math.RoundingMode;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -40,19 +41,23 @@ class WorkspaceDataTopUp implements ApplicationRunner {
     private static final int GROWTH_MAX_DAYS = 30;
     private static final int GROWTH_CATCHUP_LIMIT_DAYS = 7;
     private static final String GROWTH_MARKER_PREFIX = "data-growth-";
+    private static final String SERIES_REVISION_MARKER = "daily-series-v2";
 
     private final JdbcTemplate db;
     private final WorkspaceDailyExpansion dailyExpansion;
     private final boolean enabled;
     private final boolean topupOnly;
+    private final boolean repairSeries;
 
     WorkspaceDataTopUp(JdbcTemplate db, WorkspaceDailyExpansion dailyExpansion,
                        @Value("${afs.workspace.data-topup:true}") boolean enabled,
-                       @Value("${afs.workspace.topup-only:false}") boolean topupOnly) {
+                       @Value("${afs.workspace.topup-only:false}") boolean topupOnly,
+                       @Value("${afs.workspace.repair-series:false}") boolean repairSeries) {
         this.db = db;
         this.dailyExpansion = dailyExpansion;
         this.enabled = enabled;
         this.topupOnly = topupOnly;
+        this.repairSeries = repairSeries;
     }
 
     @Override
@@ -64,6 +69,11 @@ class WorkspaceDataTopUp implements ApplicationRunner {
         }
         if (!topupOnly) startBackgroundLoop();
         try {
+            if (repairSeries && !seriesRevisionApplied()) {
+                int repaired = repairHistoricalSeries();
+                db.update("INSERT INTO local_migration(name) VALUES (?)", SERIES_REVISION_MARKER);
+                log.info("Repaired {} historical campaign-days with stable date-keyed series", repaired);
+            }
             var result = topUp(false);
             // Log the no-op path too: otherwise "no line in the log" is indistinguishable
             // from "the job never ran", which is exactly the ambiguity this class caused.
@@ -145,6 +155,173 @@ class WorkspaceDataTopUp implements ApplicationRunner {
         return result;
     }
 
+    private boolean seriesRevisionApplied() {
+        try {
+            Integer count = db.queryForObject(
+                    "SELECT COUNT(*) FROM local_migration WHERE name = ?", Integer.class, SERIES_REVISION_MARKER);
+            return count != null && count > 0;
+        } catch (Exception missingTable) {
+            return false;
+        }
+    }
+
+    /** One-time migration entry point: rewrites every active campaign's stored daily series. */
+    private int repairHistoricalSeries() {
+        List<Map<String, Object>> campaigns = db.queryForList("""
+                SELECT ad_resource_id, article_id, channel_id, country, ad_platform, campaign, land_page_url
+                FROM ad_resource
+                WHERE partner = ? AND ad_platform_state = 'PLATFORM_ACTIVE'
+                ORDER BY ad_resource_id
+                """, PlatformEconomics.PARTNER);
+        int repaired = 0;
+        int processed = 0;
+        for (Map<String, Object> campaign : campaigns) {
+            String campaignId = String.valueOf(campaign.get("ad_resource_id"));
+            String articleId = String.valueOf(campaign.get("article_id"));
+            if (!articleId.startsWith("afs-article-")) continue;
+            LocalDate earliest = earliestDay(campaignId);
+            LocalDate latest = latestDay(campaignId);
+            if (earliest == null || latest == null || earliest.isAfter(latest)) continue;
+            repaired += rewriteCampaignHistoryBatch(campaign, earliest, latest);
+            processed++;
+            if (processed % 25 == 0) {
+                log.info("Daily series repair progress: {}/{} campaigns, {} rows", processed, campaigns.size(), repaired);
+            }
+        }
+        return repaired;
+    }
+
+    /**
+     * Full-history repair uses one range delete and batched inserts per table. This is equivalent
+     * to writeCampaignDays(overwrite=true) but avoids millions of row-by-row round trips.
+     */
+    private int rewriteCampaignHistoryBatch(Map<String, Object> campaign, LocalDate earliest, LocalDate latest) {
+        String campaignId = String.valueOf(campaign.get("ad_resource_id"));
+        int sequence = sequenceOf(String.valueOf(campaign.get("article_id")));
+        if (sequence < 0) return 0;
+        int siteIndex = PlatformEconomics.siteIndexOfSequence(sequence);
+        int slot = PlatformEconomics.slotOfSequence(sequence);
+        if (siteIndex < 0 || siteIndex >= PlatformEconomics.SITE_COUNT) return 0;
+        int days = (int) java.time.temporal.ChronoUnit.DAYS.between(earliest, latest) + 1;
+        var series = PlatformEconomics.generateDailySeries(siteIndex, slot, earliest, days, sequence, earliest);
+        if (series.isEmpty()) return 0;
+
+        String platform = PlatformEconomics.vertical(siteIndex).platform();
+        String channelId = String.valueOf(campaign.get("channel_id"));
+        String country = String.valueOf(campaign.get("country"));
+        String campaignName = String.valueOf(campaign.get("campaign"));
+        if (campaignName.isBlank() || "null".equals(campaignName)) {
+            campaignName = PlatformEconomics.campaignName(siteIndex, slot);
+        }
+        String landingUrl = String.valueOf(campaign.get("land_page_url"));
+        if (landingUrl.isBlank() || "null".equals(landingUrl)) {
+            landingUrl = PlatformEconomics.landingPageUrl(siteIndex, slot, channelId, sequence);
+        }
+        String accountId = PlatformEconomics.account(siteIndex).accountId();
+        String publisher = "pub-" + (7_420_581_639_025_100L + (siteIndex + 1) * 137L);
+        String appId = "afs-app-%02d".formatted(siteIndex + 1);
+        String adId = "afs-ad-%03d".formatted(sequence + 1);
+        String site = PlatformEconomics.siteCode(siteIndex);
+        String customChannel = "partner-" + publisher + ":" + channelId;
+        String sourceTag = "{\"source\":\"platform-sync\",\"platform\":\"" + platform + "\"}";
+        long startEpoch = earliest.atStartOfDay(REPORT_ZONE).toInstant().toEpochMilli();
+        long endEpoch = latest.atStartOfDay(REPORT_ZONE).toInstant().toEpochMilli();
+
+        db.update("DELETE FROM " + platformTable(platform)
+                + " WHERE campaign_id = ? AND `date` BETWEEN ? AND ?", campaignId, earliest.toString(), latest.toString());
+        db.update("DELETE FROM adsense_data WHERE ad_resource_id = ? AND `date` BETWEEN ? AND ?",
+                campaignId, earliest.toString(), latest.toString());
+        db.update("DELETE FROM ad_data WHERE ad_id = ? AND day_time BETWEEN ? AND ?", adId, startEpoch, endEpoch);
+
+        List<Object[]> platformRows = new ArrayList<>(series.size());
+        List<Object[]> adsenseRows = new ArrayList<>(series.size());
+        List<Object[]> adDataRows = new ArrayList<>(series.size());
+        for (var day : series) {
+            String date = day.date().toString();
+            double spend = day.adSpend().doubleValue();
+            double revenue = day.grossRevenue().doubleValue();
+            Object[] platformRow = {date, country, campaignId, campaignName, landingUrl, channelId,
+                    day.adClicks(), spend, day.adImpressions(), day.adConversions(), accountId};
+            if ("Google".equals(platform)) {
+                platformRow = java.util.Arrays.copyOf(platformRow, 12);
+                platformRow[11] = accountId;
+            }
+            platformRows.add(platformRow);
+
+            double ttClicks = 0, ttSpend = 0, ttImpressions = 0, ttConversions = 0;
+            double tbClicks = 0, tbSpend = 0, tbImpressions = 0, tbConversions = 0;
+            double ggClicks = 0, ggSpend = 0, ggImpressions = 0, ggConversions = 0;
+            double fbClicks = 0, fbSpend = 0, fbImpressions = 0, fbConversions = 0;
+            switch (platform) {
+                case "TikTok" -> { ttClicks = day.adClicks(); ttSpend = spend; ttImpressions = day.adImpressions(); ttConversions = day.adConversions(); }
+                case "Taboola" -> { tbClicks = day.adClicks(); tbSpend = spend; tbImpressions = day.adImpressions(); tbConversions = day.adConversions(); }
+                case "Google" -> { ggClicks = day.adClicks(); ggSpend = spend; ggImpressions = day.adImpressions(); ggConversions = day.adConversions(); }
+                default -> { fbClicks = day.adClicks(); fbSpend = spend; fbImpressions = day.adImpressions(); fbConversions = day.adConversions(); }
+            }
+            adsenseRows.add(new Object[]{date, country, customChannel, campaignId, sourceTag, revenue,
+                    day.serpImpressions(), day.funnelImpressions(), day.serpImpressions(),
+                    day.serpImpressions(), day.funnelImpressions(), day.funnelImpressions(), day.funnelClicks(),
+                    day.afsClicks(), day.afsRpc(), day.afsCtr(), day.funnelRpm(),
+                    ttClicks, ttSpend, ttImpressions, ttConversions,
+                    tbClicks, tbSpend, tbImpressions, tbConversions,
+                    ggClicks, ggSpend, ggImpressions, ggConversions,
+                    fbClicks, fbSpend, fbImpressions, fbConversions});
+            long epoch = day.date().atStartOfDay(REPORT_ZONE).toInstant().toEpochMilli();
+            adDataRows.add(new Object[]{appId, adId, epoch, country, day.funnelImpressions(), revenue,
+                    day.funnelRpm(), site, day.funnelImpressions(), day.afsClicks(), day.funnelRpm(), sourceTag});
+        }
+
+        String platformSql = switch (platform) {
+            case "TikTok" -> """
+                    INSERT INTO tiktok_data (`date`, country_code, campaign_id, campaign_name, landing_url,
+                                             channel_id, clicks, spend, impressions, conversion, advertiser)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """;
+            case "Taboola" -> """
+                    INSERT INTO taboola_data (`date`, country_code, campaign_id, campaign_name, landing_url,
+                                              channel_id, clicks, spend, impressions, conversion, account_name)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """;
+            case "Google" -> """
+                    INSERT INTO google_data (`date`, country_code, campaign_id, campaign_name, landing_url,
+                                             channel_id, clicks, spend, impressions, conversion, advertiser, account_name)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """;
+            default -> """
+                    INSERT INTO meta_data (`date`, country_code, campaign_id, campaign_name, landing_url,
+                                           channel_id, clicks, spend, impressions, conversion, advertiser)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """;
+        };
+        for (int from = 0; from < platformRows.size(); from += 500) {
+            db.batchUpdate(platformSql, platformRows.subList(from, Math.min(platformRows.size(), from + 500)));
+        }
+        String adsenseSql = """
+                INSERT INTO adsense_data (`date`, product_code, country_code, custom_channel_id, ad_resource_id,
+                    adsense_data, estimated_earnings, impressions, ad_requests, matched_ad_requests,
+                    individual_ad_impressions, funnel_requests, funnel_impressions, funnel_clicks,
+                    clicks, cost_per_click, impressions_ctr, funnel_rpm,
+                    tt_clicks, tt_spend, tt_impressions, tt_conversion,
+                    tb_clicks, tb_spend, tb_impressions, tb_conversion,
+                    gg_clicks, gg_spend, gg_impressions, gg_conversion,
+                    fb_clicks, fb_spend, fb_impressions, fb_conversion)
+                VALUES (?, 'AFS', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """;
+        for (int from = 0; from < adsenseRows.size(); from += 500) {
+            db.batchUpdate(adsenseSql, adsenseRows.subList(from, Math.min(adsenseRows.size(), from + 500)));
+        }
+        String adDataSql = """
+                INSERT INTO ad_data (app_id, ad_id, day_time, country, pv, total, ecpm, page_site, page_pv,
+                                     click, page_ecpm, other)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """;
+        for (int from = 0; from < adDataRows.size(); from += 500) {
+            db.batchUpdate(adDataSql, adDataRows.subList(from, Math.min(adDataRows.size(), from + 500)));
+        }
+        refreshAggregates(campaignId);
+        return series.size();
+    }
+
     /** Random-but-deterministic number of historical days added on a calendar date (3..30). */
     static int growthDays(LocalDate date) {
         int span = GROWTH_MAX_DAYS - GROWTH_MIN_DAYS + 1;
@@ -201,7 +378,9 @@ class WorkspaceDataTopUp implements ApplicationRunner {
         if (siteIndex < 0 || siteIndex >= PlatformEconomics.SITE_COUNT) return 0;
 
         int days = (int) java.time.temporal.ChronoUnit.DAYS.between(from, through) + 1;
-        var series = PlatformEconomics.generateDailySeries(siteIndex, slot, from, days, sequence);
+        LocalDate campaignStart = earliestDay(campaignId);
+        if (campaignStart == null) campaignStart = from;
+        var series = PlatformEconomics.generateDailySeries(siteIndex, slot, from, days, sequence, campaignStart);
         String platform = PlatformEconomics.vertical(siteIndex).platform();
         String channelId = String.valueOf(campaign.get("channel_id"));
         String country = String.valueOf(campaign.get("country"));
