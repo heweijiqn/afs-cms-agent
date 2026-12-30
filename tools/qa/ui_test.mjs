@@ -221,6 +221,42 @@ try {
     uniqueReportStarts.size === 3 && uniqueReportCards.size === 3,
     JSON.stringify(reportRanges));
 
+  await cdp.eval(`location.hash = '#overview'`);
+  await waitFor(() => cdp.eval(`
+    !!document.querySelector('#main #ov-campaigns-body') &&
+    document.querySelectorAll('#main .overview-results .metric-value').length >= 4
+  `), 15000).catch(() => null);
+  await cdp.eval(`(() => {
+    const form = document.querySelector('#main form.toolbar.catalog-search');
+    const set = (el, v) => { const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'); d.set.call(el, v); el.dispatchEvent(new Event('input', {bubbles:true})); };
+    set(form.querySelector('input[name=start]'), '2026-11-01');
+    set(form.querySelector('input[name=end]'), '2026-11-30');
+    form.requestSubmit();
+  })()`);
+  await sleep(1200);
+  const overviewBeforePreset = await cdp.eval(`(() => ({
+    start: document.querySelector('#main form.toolbar.catalog-search input[name=start]')?.value || '',
+    end: document.querySelector('#main form.toolbar.catalog-search input[name=end]')?.value || '',
+    cards: [...document.querySelectorAll('#main .overview-results .metric-value')].slice(0, 4).map(el => el.innerText.trim())
+  }))()`);
+  await cdp.eval(`document.querySelector('#main form.toolbar.catalog-search [data-days="7"]')?.click()`);
+  await waitFor(() => cdp.eval(`
+    document.querySelector('#main form.toolbar.catalog-search input[name=end]')?.value !== '2026-11-30' &&
+    [...document.querySelectorAll('#main .overview-results .metric-value')].slice(0, 4).map(el => el.innerText.trim()).join('|') !== ${JSON.stringify(overviewBeforePreset.cards.join("|"))}
+  `), 15000).catch(() => null);
+  const overviewAfterPreset = await cdp.eval(`(() => ({
+    start: document.querySelector('#main form.toolbar.catalog-search input[name=start]')?.value || '',
+    end: document.querySelector('#main form.toolbar.catalog-search input[name=end]')?.value || '',
+    cards: [...document.querySelectorAll('#main .overview-results .metric-value')].slice(0, 4).map(el => el.innerText.trim()),
+    active: document.querySelector('#main form.toolbar.catalog-search [data-days="7"]')?.getAttribute('aria-pressed') || ''
+  }))()`);
+  check("overview presets reset an old custom range to the latest seven days",
+    overviewBeforePreset.end === "2026-11-30" && overviewAfterPreset.end !== "2026-11-30" &&
+    overviewAfterPreset.start !== overviewBeforePreset.start &&
+    overviewAfterPreset.cards.join("|") !== overviewBeforePreset.cards.join("|") &&
+    overviewAfterPreset.active === "true",
+    JSON.stringify({ before: overviewBeforePreset, after: overviewAfterPreset }));
+
   // keyboard command palette
   await cdp.eval(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}))`);
   await sleep(700);

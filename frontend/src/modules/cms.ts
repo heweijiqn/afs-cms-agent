@@ -134,12 +134,18 @@ function datePresetsMarkup() {
 }
 
 function wireDatePresets(form, onPick) {
-  form.querySelectorAll("[data-days]").forEach(btn => {
+  const buttons = Array.from(form.querySelectorAll("[data-days]")) as HTMLButtonElement[];
+  const clearPresetState = () => buttons.forEach(item => item.setAttribute("aria-pressed", "false"));
+  form.elements.start?.addEventListener("input", clearPresetState);
+  form.elements.end?.addEventListener("input", clearPresetState);
+  buttons.forEach(btn => {
     btn.onclick = () => {
       const days = Number(btn.dataset.days);
-      const end = form.elements.end.value || isoShift("", 0);
+      // Presets are anchored to the latest available day, not to an older custom end date.
+      const end = isoShift("", 0);
       form.elements.end.value = end;
       form.elements.start.value = isoShift(end, -(days - 1));
+      buttons.forEach(item => item.setAttribute("aria-pressed", item === btn ? "true" : "false"));
       onPick();
     };
   });

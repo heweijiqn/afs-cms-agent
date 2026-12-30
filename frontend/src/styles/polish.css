@@ -1482,6 +1482,12 @@ pre {
   font-weight: 650;
 }
 
+.preset-group [data-days][aria-pressed="true"] {
+  border-color: var(--brand-400);
+  background: var(--brand-50);
+  color: var(--brand-700);
+}
+
 @media (max-width: 900px) {
   .user-editor-grid,
   .user-permission-grid {

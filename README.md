@@ -282,7 +282,7 @@ node tools/qa/ui_test.mjs
 当前基线：
 
 - 后端测试：**78/78**（含 SSRF、提示词注入、Cookie 会话安全与日期序列稳定性测试）
-- 无头浏览器巡检：**58/58**；`npm audit`：**0 vulnerabilities**
+- 无头浏览器巡检：**59/59**；`npm audit`：**0 vulnerabilities**
 - 离线评测：**5000/5000**
 - 最新界面与报告：`tools/qa/out/ui/`
 
