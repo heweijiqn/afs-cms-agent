@@ -300,6 +300,11 @@ export function overview(target, context, runs, isCurrent = () => true) {
   const points = simulated ? pointsFrom(campaigns.flatMap(campaign => campaign.daily)) : state.reports.points || [];
   target.innerHTML = pageHead("运营总览", "查看投放数据、广告活动和优化进度。",
     '<a class="button secondary" href="#reports">投放报表</a><a class="button" href="#agent">智能体工作台</a>')
+    + (points.length ? `<div class="report-range-summary">
+        <span>当前统计区间</span>
+        <strong>${e(rangeText(points))}</strong>
+        <span>共 ${points.length} 天</span>
+      </div>` : "")
     + (points.length ? reportCards(points, simulated) : "")
     + `<div class="dashboard-grid">${chartPanel(points)}
       <section class="panel agent-preview"><div class="feature-icon" aria-hidden="true">✦</div><h2>智能体工作台</h2>
@@ -446,7 +451,10 @@ export function reports(target, context) {
       errorIn($("#report-error", target), "结束日期必须晚于或等于开始日期");
       return;
     }
-    busy($('button[type="submit"]', form), async () => {
+    const submitButton = $('button[type="submit"]', form);
+    const presetButtons = Array.from(form.querySelectorAll("[data-days]")) as HTMLButtonElement[];
+    presetButtons.forEach(button => { button.disabled = true; });
+    busy(submitButton, async () => {
       if (!simulated) {
         const data = await request("/cms/ad/data/filter/list", { body: { pubId: values.pubId, dateStart: values.start,
           dateEnd: values.end, campaignId: values.campaign ? [values.campaign] : [] } });
@@ -454,7 +462,10 @@ export function reports(target, context) {
       }
       Object.assign(model, values);
       if (form.isConnected) reports(target, context);
-    }, message => errorIn($("#report-error", target), message));
+    }, message => errorIn($("#report-error", target), message))
+      .finally(() => {
+        if (form.isConnected) presetButtons.forEach(button => { button.disabled = false; });
+      });
   };
   if (!simulated) {
     const defaultsRequest = model.points ? Promise.resolve({}) : request("/cms/console/report-defaults");

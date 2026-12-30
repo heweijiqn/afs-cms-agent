@@ -192,6 +192,35 @@ try {
   await cdp.eval(`document.querySelector('#user-admin-cancel')?.click()`);
   await waitFor(() => cdp.eval(`!document.querySelector('#modal[open]')`), 5000).catch(() => null);
 
+  await cdp.eval(`location.hash = '#reports'`);
+  await waitFor(() => cdp.eval(`
+    !!document.querySelector('#report-filters') &&
+    !document.querySelector('#report-filters button[type=submit]')?.disabled &&
+    document.querySelectorAll('#main .metric-value').length > 0
+  `), 15000).catch(() => null);
+  const reportRanges = [];
+  for (const days of [7, 14, 30]) {
+    await cdp.eval(`document.querySelector('#report-filters [data-days="${days}"]')?.click()`);
+    await waitFor(() => cdp.eval(`
+      !document.querySelector('#report-filters button[type=submit]')?.disabled &&
+      document.querySelectorAll('#main .metric-value').length > 0 &&
+      document.querySelector('#report-filters input[name=start]')?.value.length === 10
+    `), 15000).catch(() => null);
+    await sleep(days === 7 ? 1200 : 800);
+    reportRanges.push(await cdp.eval(`(() => ({
+      days: ${days},
+      start: document.querySelector('#report-filters input[name=start]')?.value || '',
+      end: document.querySelector('#report-filters input[name=end]')?.value || '',
+      cards: [...document.querySelectorAll('#main .metric-value')].slice(0, 4).map(el => el.innerText.trim()),
+      daysShown: document.querySelector('#main .panel-head + .table-wrap tbody, #main section:last-child .table-wrap tbody')?.querySelectorAll('tr').length || 0
+    }))()`));
+  }
+  const uniqueReportStarts = new Set(reportRanges.map(item => item.start));
+  const uniqueReportCards = new Set(reportRanges.map(item => item.cards.join('|')));
+  check("report date presets query different ranges and refresh metrics",
+    uniqueReportStarts.size === 3 && uniqueReportCards.size === 3,
+    JSON.stringify(reportRanges));
+
   // keyboard command palette
   await cdp.eval(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}))`);
   await sleep(700);

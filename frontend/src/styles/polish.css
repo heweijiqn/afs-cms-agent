@@ -1463,6 +1463,25 @@ pre {
   line-height: 1.6;
 }
 
+.report-range-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.report-range-summary strong {
+  color: var(--text-strong);
+  font-weight: 650;
+}
+
 @media (max-width: 900px) {
   .user-editor-grid,
   .user-permission-grid {
