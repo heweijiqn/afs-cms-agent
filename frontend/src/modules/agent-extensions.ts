@@ -82,6 +82,24 @@ interface RadarPanelState { text: string; platform: string; country: string; res
 let csvPanelState: CsvPanelState = { platform: "Auto", text: "", result: null };
 let radarPanelState: RadarPanelState = { text: "", platform: "Google", country: "US", result: null };
 
+type ToolboxJobStatus = "idle" | "running" | "error";
+interface ToolboxJob {
+  status: ToolboxJobStatus;
+  error: string;
+  request: Promise<any> | null;
+  token: number;
+}
+const csvJob: ToolboxJob = { status: "idle", error: "", request: null, token: 0 };
+const radarJob: ToolboxJob = { status: "idle", error: "", request: null, token: 0 };
+const creativeJob: ToolboxJob = { status: "idle", error: "", request: null, token: 0 };
+const patrolJob: ToolboxJob = { status: "idle", error: "", request: null, token: 0 };
+const localizationJob: ToolboxJob = { status: "idle", error: "", request: null, token: 0 };
+let toolboxRenderListener: (() => void) | null = null;
+
+function notifyToolbox() {
+  if (toolboxRenderListener) toolboxRenderListener();
+}
+
 function saveToolboxState() {
   try {
     sessionStorage.setItem(TOOLBOX_STATE_KEY, JSON.stringify({
@@ -120,6 +138,35 @@ FB_CA_HearingAids_CBO,310.00,228.40,42100,360,24,4.2
 FB_AU_LasikVision_ABO,195.80,312.60,18500,590,68,1.8
 FB_GB_ClearAligners_Prosp,165.40,118.20,26300,210,16,3.8
 FB_DE_SeniorCare_Retarget,280.00,435.90,22400,820,95,2.4`;
+
+function startToolboxJob(job: ToolboxJob, path: string, body: any, onSuccess: (result: any) => void): Promise<any> {
+  if (job.status === "running" && job.request) return job.request;
+  const token = ++job.token;
+  job.status = "running";
+  job.error = "";
+  notifyToolbox();
+  const pending = request(path, { body })
+    .then(result => {
+      if (token !== job.token) return result;
+      onSuccess(result);
+      job.status = "idle";
+      saveToolboxState();
+      notifyToolbox();
+      return result;
+    })
+    .catch(error => {
+      if (token !== job.token) return null;
+      job.status = "error";
+      job.error = error?.message || "AI 任务执行失败，请稍后重试";
+      notifyToolbox();
+      throw error;
+    })
+    .finally(() => {
+      if (token === job.token) job.request = null;
+    });
+  job.request = pending;
+  return pending;
+}
 
 export async function renderAgentToolbox(container: HTMLElement, onDiagnose: (cid: string, btn: HTMLElement) => void) {
   container.innerHTML = `
@@ -167,6 +214,7 @@ async function renderPatrolPanel(target: HTMLElement) {
             <button type="button" class="button" id="btn-gen-push-brief">生成并推送到群机器人</button>
           </div>
         </div>
+        <div id="patrol-job-status"></div>
         <form id="patrol-config-form" class="form-grid">
           <label>定时巡检开关
             <select name="enabled">
@@ -223,6 +271,31 @@ async function renderPatrolPanel(target: HTMLElement) {
     `;
 
     const form = $("#patrol-config-form", target) as HTMLFormElement;
+    const statusBox = $("#patrol-job-status", target) as HTMLElement;
+    const briefButton = $("#btn-gen-brief", target) as HTMLButtonElement;
+    const pushButton = $("#btn-gen-push-brief", target) as HTMLButtonElement;
+
+    function syncPatrolJob() {
+      if (!target.isConnected) return;
+      const running = patrolJob.status === "running";
+      briefButton.disabled = running;
+      pushButton.disabled = running;
+      briefButton.textContent = running ? "生成中..." : "生成站内战报";
+      pushButton.textContent = running ? "生成并推送中..." : "生成并推送到群机器人";
+      if (running) {
+        statusBox.innerHTML = '<div class="placeholder" role="status">正在汇总全盘数据并生成经营战报，切换页面不会中断…</div>';
+      } else if (patrolJob.status === "error") {
+        errorIn(statusBox, patrolJob.error || "经营战报生成失败");
+      } else {
+        statusBox.innerHTML = "";
+      }
+    }
+    toolboxRenderListener = () => {
+      if (!target.isConnected || activeTool !== "patrol") return;
+      if (patrolJob.status === "idle") renderPatrolPanel(target);
+      else syncPatrolJob();
+    };
+    syncPatrolJob();
     form.onsubmit = (ev) => {
       ev.preventDefault();
       const v = formValues(form);
@@ -243,13 +316,13 @@ async function renderPatrolPanel(target: HTMLElement) {
     };
 
     const runBrief = (push: boolean, btn: HTMLButtonElement) => busy(btn, async () => {
-      const res = await request("/cms/agent/ext/brief/generate", { body: { pushWebhook: push } });
+      const res = await startToolboxJob(patrolJob, "/cms/agent/ext/brief/generate",
+        { pushWebhook: push }, () => {});
       toast(res.deliveryDetail || "经营战报已生成");
-      await renderPatrolPanel(target);
-    });
+    }, msg => errorIn(statusBox, msg));
 
-    $("#btn-gen-brief", target).onclick = (ev) => runBrief(false, ev.currentTarget as HTMLButtonElement);
-    $("#btn-gen-push-brief", target).onclick = (ev) => runBrief(true, ev.currentTarget as HTMLButtonElement);
+    briefButton.onclick = () => runBrief(false, briefButton);
+    pushButton.onclick = () => runBrief(true, pushButton);
   } catch (err: any) {
     if (target.isConnected) errorIn(target, err?.message || "加载定时巡检失败");
   }
@@ -334,11 +407,29 @@ function renderCsvAnalyzerPanel(target: HTMLElement) {
   const platformSelect = form.elements.namedItem("platform") as HTMLSelectElement;
   const fileInput = $("#csv-file-input", target) as HTMLInputElement;
   const resWrap = $("#csv-result-wrap", target) as HTMLElement;
+  const submit = $('button[type="submit"]', form) as HTMLButtonElement;
+
+  function syncCsvJob() {
+    if (!target.isConnected) return;
+    const running = csvJob.status === "running";
+    submit.disabled = running;
+    submit.textContent = running ? "诊断中..." : "开始智能诊断";
+    if (running) {
+      resWrap.innerHTML = '<div class="placeholder" role="status">正在解析 CSV 并生成 AI 经营诊断，切换页面不会中断…</div>';
+    } else if (csvJob.status === "error") {
+      errorIn(resWrap, csvJob.error || "CSV 诊断失败");
+    } else if (csvPanelState.result) {
+      resWrap.innerHTML = csvResultMarkup(csvPanelState.result);
+    } else {
+      resWrap.innerHTML = "";
+    }
+  }
+  toolboxRenderListener = syncCsvJob;
 
   // Restore previous input + diagnosis result (survives page switches and reloads).
   platformSelect.value = csvPanelState.platform;
   textarea.value = csvPanelState.text;
-  if (csvPanelState.result) resWrap.innerHTML = csvResultMarkup(csvPanelState.result);
+  syncCsvJob();
 
   const remember = () => {
     csvPanelState.platform = platformSelect.value;
@@ -365,15 +456,13 @@ function renderCsvAnalyzerPanel(target: HTMLElement) {
   form.onsubmit = (ev) => {
     ev.preventDefault();
     const v = formValues(form);
-    busy($('button[type="submit"]', form), async () => {
-      const data = await request("/cms/agent/ext/csv-analyze", {
-        body: { csvText: textarea.value, platform: v.platform }
-      });
-      csvPanelState.platform = v.platform;
-      csvPanelState.text = textarea.value;
-      csvPanelState.result = data;
-      saveToolboxState();
-      resWrap.innerHTML = csvResultMarkup(data);
+    busy(submit, async () => {
+      await startToolboxJob(csvJob, "/cms/agent/ext/csv-analyze",
+        { csvText: textarea.value, platform: v.platform }, data => {
+          csvPanelState.platform = v.platform;
+          csvPanelState.text = textarea.value;
+          csvPanelState.result = data;
+        });
     }, msg => errorIn(resWrap, msg));
   };
 }
@@ -417,6 +506,7 @@ async function renderCreativeLabPanel(target: HTMLElement, onDiagnose: (cid: str
             <button type="submit" class="button">生成 3 组新创意</button>
           </div>
         </form>
+        <div id="creative-job-status"></div>
       </section>
 
       <section class="panel">
@@ -516,33 +606,57 @@ async function renderCreativeLabPanel(target: HTMLElement, onDiagnose: (cid: str
 
     $("#experiment-import",target).onclick=()=>openEvidenceImport("experiments",()=>renderCreativeLabPanel(target,onDiagnose));
     const form = $("#creative-gen-form", target) as HTMLFormElement;
+    const creativeStatus = $("#creative-job-status", target) as HTMLElement;
+    const creativeSubmit = $('button[type="submit"]', form) as HTMLButtonElement;
+
+    function syncCreativeJob() {
+      if (!target.isConnected) return;
+      const running = creativeJob.status === "running";
+      creativeSubmit.disabled = running;
+      creativeSubmit.textContent = running ? "AI 创意生成中..." : "生成 3 组新创意";
+      target.querySelectorAll<HTMLButtonElement>("[data-gen-for]").forEach(button => {
+        button.disabled = running;
+      });
+      if (running) {
+        creativeStatus.innerHTML = '<div class="placeholder" role="status">正在生成专属创意并写入草稿箱，切换页面不会中断…</div>';
+      } else if (creativeJob.status === "error") {
+        errorIn(creativeStatus, creativeJob.error || "创意生成失败");
+      } else {
+        creativeStatus.innerHTML = "";
+      }
+    }
+    toolboxRenderListener = () => {
+      if (!target.isConnected || activeTool !== "creative") return;
+      if (creativeJob.status === "idle") {
+        renderCreativeLabPanel(target, onDiagnose);
+      } else {
+        syncCreativeJob();
+      }
+    };
+    syncCreativeJob();
     form.onsubmit = (ev) => {
       ev.preventDefault();
       const v = formValues(form);
-      busy($('button[type="submit"]', form), async () => {
-        const res = await request("/cms/agent/ext/creatives/generate", {
-          body: { campaignId: "", campaignName: v.campaignName, platform: v.platform, style: v.style }
-        });
+      busy(creativeSubmit, async () => {
+        const res = await startToolboxJob(creativeJob, "/cms/agent/ext/creatives/generate",
+          { campaignId: "", campaignName: v.campaignName, platform: v.platform, style: v.style }, () => {});
         toast(res.aiPowered
           ? `✦ AI 大模型已围绕「${v.campaignName}」实时生成 ${res.generated} 组专属创意`
           : `已为 ${res.platform} 生成 ${res.generated} 组结构化创意`);
-        await renderCreativeLabPanel(target, onDiagnose);
-      });
+      }, msg => errorIn(creativeStatus, msg));
     };
 
     target.querySelectorAll("[data-gen-for]").forEach((btn: HTMLButtonElement) => {
       btn.onclick = () => busy(btn, async () => {
-        const res = await request("/cms/agent/ext/creatives/generate", {
-          body: {
+        const res = await startToolboxJob(creativeJob, "/cms/agent/ext/creatives/generate",
+          {
             campaignId: btn.dataset.genFor,
             campaignName: btn.dataset.genName,
             platform: btn.dataset.genPlat || "Google",
             style: "PAIN_POINT"
-          }
-        });
+          }, () => {});
         toast(`已为 ${btn.dataset.genName} 生成 ${res.generated} 组新创意并入库草稿箱`);
-        await renderCreativeLabPanel(target, onDiagnose);
-      });
+      }, msg => errorIn(creativeStatus, msg));
     });
 
     target.querySelectorAll("[data-fat-diag]").forEach((btn: HTMLButtonElement) => {
@@ -674,6 +788,7 @@ async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose:
                 <button type="submit" class="button" id="loc-submit-btn">立即生成多语言高转化创意 (AI驱动)</button>
               </div>
             </form>
+            <div id="loc-gen-status"></div>
           </div>
 
           <div>
@@ -760,24 +875,36 @@ async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose:
 
     // Wire Form Submit
     const form = $("#loc-gen-form", target) as HTMLFormElement;
+    const locSubmit = $("#loc-submit-btn", target) as HTMLButtonElement;
+    const locStatus = $("#loc-gen-status", target) as HTMLElement;
+    function syncLocalizationJob() {
+      if (!target.isConnected || !locSubmit || !locStatus) return;
+      const running = localizationJob.status === "running";
+      locSubmit.disabled = running;
+      locSubmit.textContent = running ? "AI 多语言创意生成中..." : "立即生成多语言高转化创意 (AI驱动)";
+      if (running) {
+        locStatus.innerHTML = '<div class="placeholder" role="status">正在生成目标市场母语文案并评估合规性，切换页面不会中断…</div>';
+      } else if (localizationJob.status === "error") {
+        errorIn(locStatus, localizationJob.error || "多语言文案生成失败");
+      } else {
+        locStatus.innerHTML = "";
+      }
+    }
     if (form) {
       form.onsubmit = (ev) => {
         ev.preventDefault();
-        const btn = $("#loc-submit-btn", target) as HTMLButtonElement;
-        busy(btn, async () => {
+        busy(locSubmit, async () => {
           const vals = formValues(form);
-          const res = await request("/cms/agent/overseas/localization/generate", {
-            body: {
+          const res = await startToolboxJob(localizationJob, "/cms/agent/overseas/localization/generate",
+            {
               campaignId: vals.campaignId || "",
               topic: vals.topic || "",
               targetCountry: vals.targetCountry || "US",
               targetLanguage: vals.targetLanguage || "en-US",
               platform: vals.platform || "Google"
-            }
-          });
+            }, () => {});
           toast(`已为 ${vals.targetCountry} 生成 ${res.count || 3} 组地道多语言广告创意`);
-          renderLocalizationAndPolicyRadar(target, onDiagnose);
-        });
+        }, msg => errorIn(locStatus, msg));
       };
     }
 
@@ -785,13 +912,31 @@ async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose:
     const runRadarBtn = $("#btn-run-radar", target);
     const radarInput = $("#radar-input-text", target) as HTMLTextAreaElement;
     const radarBox = $("#radar-result-box", target);
+    function syncRadarJob() {
+      if (!target.isConnected) return;
+      const running = radarJob.status === "running";
+      if (runRadarBtn) {
+        (runRadarBtn as HTMLButtonElement).disabled = running;
+        runRadarBtn.textContent = running ? "扫描中..." : "合规雷达扫描";
+      }
+      if (!radarBox) return;
+      if (running) {
+        radarBox.innerHTML = '<div class="placeholder" role="status">正在执行政策合规扫描与 AI 修改建议，切换页面不会中断…</div>';
+      } else if (radarJob.status === "error") {
+        errorIn(radarBox, radarJob.error || "合规雷达扫描失败");
+      } else if (radarPanelState.result) {
+        radarBox.innerHTML = radarResultMarkup(radarPanelState.result);
+      } else {
+        radarBox.innerHTML = "";
+      }
+    }
     if (radarInput) {
       radarInput.value = radarPanelState.text;
       radarInput.addEventListener("input", () => { radarPanelState.text = radarInput.value; saveToolboxState(); });
     }
     if (platSel && radarPanelState.platform) platSel.value = radarPanelState.platform;
     if (countrySel && radarPanelState.country) countrySel.value = radarPanelState.country;
-    if (radarBox && radarPanelState.result) radarBox.innerHTML = radarResultMarkup(radarPanelState.result);
+    syncRadarJob();
     if (runRadarBtn && radarInput && radarBox) {
       runRadarBtn.onclick = () => {
         const txt = radarInput.value.trim();
@@ -799,23 +944,32 @@ async function renderLocalizationAndPolicyRadar(target: HTMLElement, onDiagnose:
           toast("请先输入需要审核的文案");
           return;
         }
+        radarPanelState.text = txt;
+        radarPanelState.platform = platSel.value || "Google";
+        radarPanelState.country = countrySel.value || "US";
+        saveToolboxState();
         busy(runRadarBtn as HTMLButtonElement, async () => {
-          const res = await request("/cms/agent/overseas/localization/audit", {
-            body: {
+          await startToolboxJob(radarJob, "/cms/agent/overseas/localization/audit",
+            {
               text: txt,
               platform: platSel.value || "Google",
               targetCountry: countrySel.value || "US"
-            }
-          });
-          radarPanelState.text = txt;
-          radarPanelState.platform = platSel.value || "Google";
-          radarPanelState.country = countrySel.value || "US";
-          radarPanelState.result = res;
-          saveToolboxState();
-          radarBox.innerHTML = radarResultMarkup(res);
+            }, res => { radarPanelState.result = res; });
         });
       };
     }
+
+    toolboxRenderListener = () => {
+      if (!target.isConnected || activeTool !== "localization") return;
+      if (localizationJob.status === "idle" && radarJob.status === "idle") {
+        renderLocalizationAndPolicyRadar(target, onDiagnose);
+        return;
+      }
+      syncLocalizationJob();
+      syncRadarJob();
+    };
+    syncLocalizationJob();
+    syncRadarJob();
 
     // Wire Draft Action Buttons
     target.querySelectorAll<HTMLButtonElement>("[data-pub-loc]").forEach(btn => {

@@ -92,6 +92,7 @@ let runs = [];
 let engineStatus = null;
 let safetyPolicy = null;
 let selectedSessionId;
+let activeCopilotPlaybook = "default";
 let chatSessions = [];
 let activeScanResult = null;
 let activeScanInterpret = null;
@@ -102,6 +103,19 @@ let scanInterpretToken = 0;
 let scanInterpretListener: (() => void) | null = null;
 let activeReplayResult = null;
 let activeFiveAgentResult = null;
+let fiveAgentStatus: "idle" | "running" | "success" | "error" = "idle";
+let fiveAgentError = "";
+let fiveAgentRequest: Promise<any> | null = null;
+let fiveAgentToken = 0;
+let fiveAgentListener: (() => void) | null = null;
+let replayStatus: "idle" | "running" | "success" | "error" = "idle";
+let replayError = "";
+let replayRequest: Promise<any> | null = null;
+let replayToken = 0;
+let replayListener: (() => void) | null = null;
+let activeWorkflowRun: any = null;
+let copilotPendingSessionId: string | null = null;
+let copilotListener: (() => void) | null = null;
 
 // ---------------------------------------------------------------------------
 // Workbench state survives page switches and reloads.
@@ -123,8 +137,10 @@ function saveAgentState() {
       filter,
       aiOnlyFilter,
       selectedSessionId: selectedSessionId || "",
+      activeCopilotPlaybook,
       activeScanResult,
       activeScanInterpret,
+      activeWorkflowRun,
       activeReplayResult,
       activeFiveAgentResult
     }));
@@ -145,13 +161,23 @@ function restoreAgentState() {
     if (typeof saved.filter === "string") filter = saved.filter;
     if (typeof saved.aiOnlyFilter === "boolean") aiOnlyFilter = saved.aiOnlyFilter;
     if (typeof saved.selectedSessionId === "string") selectedSessionId = saved.selectedSessionId || undefined;
+    if (typeof saved.activeCopilotPlaybook === "string") activeCopilotPlaybook = saved.activeCopilotPlaybook;
     if (saved.activeScanResult) activeScanResult = saved.activeScanResult;
     if (saved.activeScanInterpret) {
       activeScanInterpret = saved.activeScanInterpret;
       scanInterpretStatus = "success";
     }
-    if (saved.activeReplayResult) activeReplayResult = saved.activeReplayResult;
-    if (saved.activeFiveAgentResult) activeFiveAgentResult = saved.activeFiveAgentResult;
+    if (saved.activeReplayResult) {
+      activeReplayResult = saved.activeReplayResult;
+      replayStatus = "success";
+    }
+    if (saved.activeFiveAgentResult) {
+      activeFiveAgentResult = saved.activeFiveAgentResult;
+      fiveAgentStatus = "success";
+    }
+    if (saved.activeWorkflowRun && saved.activeWorkflowRun.id === selectedId) {
+      activeWorkflowRun = saved.activeWorkflowRun;
+    }
   } catch {
     // Ignore malformed snapshots and fall back to defaults.
   }
@@ -197,6 +223,7 @@ export function resetAgent() {
   runs = [];
   engineStatus = null;
   selectedSessionId = undefined;
+  activeCopilotPlaybook = "default";
   chatSessions = [];
   activeScanResult = null;
   activeScanInterpret = null;
@@ -207,6 +234,19 @@ export function resetAgent() {
   scanInterpretListener = null;
   activeReplayResult = null;
   activeFiveAgentResult = null;
+  fiveAgentStatus = "idle";
+  fiveAgentError = "";
+  fiveAgentRequest = null;
+  fiveAgentToken += 1;
+  fiveAgentListener = null;
+  replayStatus = "idle";
+  replayError = "";
+  replayRequest = null;
+  replayToken += 1;
+  replayListener = null;
+  activeWorkflowRun = null;
+  copilotPendingSessionId = null;
+  copilotListener = null;
   workflowViewMode = "list";
   try {
     sessionStorage.removeItem(AGENT_STATE_KEY);
@@ -261,6 +301,76 @@ function startScanInterpret(data: any): Promise<any> {
     });
   scanInterpretRequest = pending;
   return pending;
+}
+
+function notifyFiveAgent() {
+  if (fiveAgentListener) fiveAgentListener();
+}
+
+function startFiveAgent(payload: any): Promise<any> {
+  if (fiveAgentStatus === "running" && fiveAgentRequest) return fiveAgentRequest;
+  const token = ++fiveAgentToken;
+  fiveAgentError = "";
+  fiveAgentStatus = "running";
+  notifyFiveAgent();
+  const pending = request(`${agentBase}/five-agent/run`, { body: payload })
+    .then(result => {
+      if (token !== fiveAgentToken) return result;
+      activeFiveAgentResult = result;
+      fiveAgentStatus = "success";
+      saveAgentState();
+      notifyFiveAgent();
+      return result;
+    })
+    .catch(error => {
+      if (token !== fiveAgentToken) return null;
+      fiveAgentStatus = "error";
+      fiveAgentError = error?.message || "五智能体闭环运行失败";
+      notifyFiveAgent();
+      throw error;
+    })
+    .finally(() => {
+      if (token === fiveAgentToken) fiveAgentRequest = null;
+    });
+  fiveAgentRequest = pending;
+  return pending;
+}
+
+function notifyReplay() {
+  if (replayListener) replayListener();
+}
+
+function startReplay(payload: any): Promise<any> {
+  if (replayStatus === "running" && replayRequest) return replayRequest;
+  const token = ++replayToken;
+  replayError = "";
+  replayStatus = "running";
+  notifyReplay();
+  const pending = request(`${agentBase}/replay`, { body: payload })
+    .then(result => {
+      if (token !== replayToken) return result;
+      activeReplayResult = result;
+      replayStatus = "success";
+      saveAgentState();
+      notifyReplay();
+      return result;
+    })
+    .catch(error => {
+      if (token !== replayToken) return null;
+      replayStatus = "error";
+      replayError = error?.message || "离线回放评估失败";
+      notifyReplay();
+      throw error;
+    })
+    .finally(() => {
+      if (token === replayToken) replayRequest = null;
+    });
+  replayRequest = pending;
+  return pending;
+}
+
+function notifyCopilot() {
+  if (copilotListener) copilotListener();
 }
 
 export async function refreshRuns() {
@@ -797,7 +907,6 @@ export async function agent(target, context, isCurrent, openLogin) {
 
     const history = $("#run-history", tabBody);
     const detail = $("#run-detail", tabBody);
-    let focused;
 
     function showHistory() {
       if (!current() || activeTab !== "workflow") return;
@@ -808,7 +917,8 @@ export async function agent(target, context, isCurrent, openLogin) {
     }
 
     async function paint(run) {
-      focused = run;
+      activeWorkflowRun = run;
+      saveAgentState();
       detail.innerHTML = detailMarkup(run, context);
       wireDetailActions(run);
 
@@ -1036,12 +1146,29 @@ export async function agent(target, context, isCurrent, openLogin) {
     $("#run-filter", tabBody).onchange = event => { filter = event.currentTarget.value; saveAgentState(); showHistory(); };
     $("#ai-only-toggle", tabBody).onchange = event => { aiOnlyFilter = event.currentTarget.checked; saveAgentState(); showHistory(); };
 
+    if (selectedId && activeWorkflowRun?.id === selectedId) {
+      if (runs.length) showHistory();
+      await paint(activeWorkflowRun);
+    }
     try {
       await refreshRuns();
       if (!current() || activeTab !== "workflow") return;
       showHistory();
-      if (runs.length && (!focused || focused.id !== selectedId)) {
-        await select(runs.find(run => run.id === selectedId)?.id || runs[0].id);
+      if (runs.length) {
+        const known = runs.find(run => run.id === selectedId);
+        if (selectedId && !known) {
+          try {
+            const direct = await request(`${runsBase}/${selectedId}`);
+            if (!current() || activeTab !== "workflow" || selectedId !== direct.id) return;
+            runs = [direct, ...runs.filter(run => run.id !== direct.id)];
+            showHistory();
+            await paint(direct);
+            return;
+          } catch {
+            // Fall back to the newest available run if the previously selected record was removed.
+          }
+        }
+        await select(known?.id || runs[0].id);
       }
     } catch (error) {
       if (current() && activeTab === "workflow") errorIn(history, error.message);
@@ -1074,6 +1201,23 @@ export async function agent(target, context, isCurrent, openLogin) {
     const form = $("#five-agent-form", tabBody);
     const output = $("#five-agent-output", tabBody);
     const select = form.elements.campaignId;
+    const submit = $('button[type="submit"]', form) as HTMLButtonElement;
+
+    function syncFiveAgentView() {
+      if (!tabBody.isConnected) return;
+      const running = fiveAgentStatus === "running";
+      submit.disabled = running;
+      submit.textContent = running ? "运行中..." : "运行五智能体闭环";
+      if (running && !activeFiveAgentResult && !$(".five-agent-strip", output)) {
+        output.innerHTML = '<div class="placeholder" role="status">正在运行五智能体闭环分析…</div>';
+      } else if (fiveAgentStatus === "error") {
+        errorIn(output, fiveAgentError || "五智能体闭环运行失败");
+      } else if (activeFiveAgentResult) {
+        paintFiveAgent(activeFiveAgentResult);
+      }
+    }
+    fiveAgentListener = syncFiveAgentView;
+    syncFiveAgentView();
 
     try {
       const list = await requestList(`${agentBase}/campaigns?limit=40`);
@@ -1275,44 +1419,35 @@ export async function agent(target, context, isCurrent, openLogin) {
 
     async function runFiveAgent(notify = false) {
       const vals = formValues(form);
-      if (!activeFiveAgentResult) {
-        output.innerHTML = '<div class="placeholder">正在运行五智能体闭环分析…</div>';
-      }
-      const data = await request(`${agentBase}/five-agent/run`, {
-        body: {
-          campaignId: vals.campaignId || undefined,
-          targetRoas: Number(vals.targetRoas) || 1.25,
-          maxChangePercent: Number(vals.maxChangePercent) || 15,
-          useLlmForCreative: Boolean(vals.useLlmForCreative),
-          iteration: 1
-        }
+      const data = await startFiveAgent({
+        campaignId: vals.campaignId || undefined,
+        targetRoas: Number(vals.targetRoas) || 1.25,
+        maxChangePercent: Number(vals.maxChangePercent) || 15,
+        useLlmForCreative: Boolean(vals.useLlmForCreative),
+        iteration: 1
       });
-      activeFiveAgentResult = data;
-      saveAgentState();
-      if (current() && activeTab === "five-agent") {
-        paintFiveAgent(data);
-        if (notify) {
-          toast(`五智能体闭环完成：健康分 ${data.monitor?.healthScore}/100 · 生成 ${(data.creative?.variants || []).length} 条文案 · 建议出价 $${data.bidding?.recommendedBid}${data.cached ? "（缓存结果）" : ""}`);
-        }
+      if (notify && data) {
+        toast(`五智能体闭环完成：健康分 ${data.monitor?.healthScore}/100 · 生成 ${(data.creative?.variants || []).length} 条文案 · 建议出价 $${data.bidding?.recommendedBid}${data.cached ? "（缓存结果）" : ""}`);
       }
     }
 
     form.onsubmit = event => {
       event.preventDefault();
-      busy($('button[type="submit"]', form), () => runFiveAgent(true), msg => errorIn(output, msg));
+      busy(submit, () => runFiveAgent(true), msg => {
+        if (current() && activeTab === "five-agent") errorIn(output, msg);
+      });
     };
 
     // Never auto-run the closed loop when the tab opens: the deterministic run is cheap but
     // optional LLM synthesis can take tens of seconds, and nothing should happen before the
     // operator explicitly clicks "运行五智能体闭环".
-    if (activeFiveAgentResult) paintFiveAgent(activeFiveAgentResult);
+    syncFiveAgentView();
   }
 
   // =========================================================================
   // Tab 2: 智能副驾驶（含专家技能包 Playbooks + 行动化诊断卡片）
   // =========================================================================
   async function renderCopilotTab() {
-    let activePlaybookId = "default";
     tabBody.innerHTML = `<div class="agent-grid copilot-layout">
       <section class="panel">
         <div class="panel-head">
@@ -1328,7 +1463,7 @@ export async function agent(target, context, isCurrent, openLogin) {
         </div>
         <div class="playbook-bar" id="copilot-playbooks" aria-label="专家技能包">
           <span class="playbook-label">专家模式：</span>
-          ${COPILOT_PLAYBOOKS.map(pb => `<button type="button" class="playbook-chip" data-playbook="${e(pb.id)}" aria-pressed="${pb.id === activePlaybookId}"><span>${e(pb.name)}</span><small>${e(pb.badge)}</small></button>`).join("")}
+          ${COPILOT_PLAYBOOKS.map(pb => `<button type="button" class="playbook-chip" data-playbook="${e(pb.id)}" aria-pressed="${pb.id === activeCopilotPlaybook}"><span>${e(pb.name)}</span><small>${e(pb.badge)}</small></button>`).join("")}
         </div>
         <div class="quick-prompts">${copilotQuickPrompts.map(p =>
           `<button type="button" class="chip-btn" data-quick-prompt="${e(p)}">${e(p)}</button>`).join("")}</div>
@@ -1347,6 +1482,33 @@ export async function agent(target, context, isCurrent, openLogin) {
     const subEl = $("#chat-session-sub", tabBody);
     const form = $("#chat-form", tabBody);
     const errorEl = $("#chat-error", tabBody);
+    const sendButton = $("#chat-send", tabBody) as HTMLButtonElement;
+
+    function syncCopilotPending() {
+      if (!tabBody.isConnected) return;
+      const pending = Boolean(selectedSessionId && copilotPendingSessionId === selectedSessionId);
+      sendButton.disabled = pending;
+      sendButton.textContent = pending ? "分析中..." : "发送";
+      if (pending) {
+        if (!$("[data-copilot-pending]", messagesEl)) {
+          messagesEl.insertAdjacentHTML("beforeend", `<article class="chat-bubble assistant" data-copilot-pending>
+            <div class="chat-role">智能副驾驶 · 正在分析…</div>
+            <div class="analysis-text"><p class="muted">页面切换不会中断任务，完成后会自动回到当前对话。</p></div>
+          </article>`);
+        }
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      } else {
+        $("[data-copilot-pending]", messagesEl)?.remove();
+      }
+    }
+
+    copilotListener = () => {
+      if (!current() || activeTab !== "copilot") return;
+      syncCopilotPending();
+      loadSessions().catch(error => {
+        if (current() && activeTab === "copilot") errorIn(errorEl, error.message);
+      });
+    };
 
     function paintSessionList() {
       if (!chatSessions.length) {
@@ -1411,6 +1573,7 @@ export async function agent(target, context, isCurrent, openLogin) {
         messagesEl.innerHTML = detail.messages.length
           ? detail.messages.map(messageMarkup).join("")
           : '<div class="placeholder">点击上方快捷问题或直接输入您的问题。</div>';
+        syncCopilotPending();
         messagesEl.scrollTop = messagesEl.scrollHeight;
       } catch (error) {
         errorIn(messagesEl, error.message);
@@ -1426,22 +1589,26 @@ export async function agent(target, context, isCurrent, openLogin) {
         await selectSession(targetId);
       } else {
         messagesEl.innerHTML = '<div class="placeholder">点击上方快捷问题或直接发送消息开始对话。</div>';
+        syncCopilotPending();
       }
     }
 
     $("#new-chat-session", tabBody).onclick = event => busy(event.currentTarget, async () => {
       const created = await request(`${chatBase}/sessions`, { body: {} });
       selectedSessionId = created.session.id;
+      saveAgentState();
+      syncCopilotPending();
       await loadSessions();
     });
 
     tabBody.querySelectorAll("[data-playbook]").forEach(btn => {
       btn.onclick = () => {
-        activePlaybookId = btn.dataset.playbook || "default";
+        activeCopilotPlaybook = btn.dataset.playbook || "default";
+        saveAgentState();
         tabBody.querySelectorAll("[data-playbook]").forEach(b => {
-          b.setAttribute("aria-pressed", String(b.dataset.playbook === activePlaybookId));
+          b.setAttribute("aria-pressed", String(b.dataset.playbook === activeCopilotPlaybook));
         });
-        const pb = COPILOT_PLAYBOOKS.find(p => p.id === activePlaybookId);
+        const pb = COPILOT_PLAYBOOKS.find(p => p.id === activeCopilotPlaybook);
         if (pb) {
           form.elements.content.placeholder = pb.samplePrompt;
           if (!form.elements.content.value.trim()) form.elements.content.value = pb.samplePrompt;
@@ -1480,7 +1647,11 @@ export async function agent(target, context, isCurrent, openLogin) {
         if (!selectedSessionId) {
           const created = await request(`${chatBase}/sessions`, { body: {} });
           selectedSessionId = created.session.id;
+          saveAgentState();
         }
+        const activeSession = selectedSessionId;
+        copilotPendingSessionId = activeSession;
+        notifyCopilot();
         form.elements.content.value = "";
         if ($(".placeholder", messagesEl)) messagesEl.innerHTML = "";
         messagesEl.insertAdjacentHTML("beforeend", messageMarkup({ role: "user", content: text }));
@@ -1497,9 +1668,9 @@ export async function agent(target, context, isCurrent, openLogin) {
         let receivedAnswer = false;
 
         try {
-          const activePb = COPILOT_PLAYBOOKS.find(p => p.id === activePlaybookId);
+          const activePb = COPILOT_PLAYBOOKS.find(p => p.id === activeCopilotPlaybook);
           const payloadText = activePb && activePb.instruction ? `${activePb.instruction}\n\n用户问题：${text}` : text;
-          await streamRequest(`${chatBase}/sessions/${encodeURIComponent(selectedSessionId)}/stream`, {
+            await streamRequest(`${chatBase}/sessions/${encodeURIComponent(activeSession)}/stream`, {
             body: { content: payloadText },
             onEvent: (eventName, payload) => {
               if (!liveNode.isConnected) return;
@@ -1518,13 +1689,15 @@ export async function agent(target, context, isCurrent, openLogin) {
           });
         } catch {
           if (!receivedAnswer) {
-            const fallback = await request(`${chatBase}/sessions/${encodeURIComponent(selectedSessionId)}/messages`, {
+            const fallback = await request(`${chatBase}/sessions/${encodeURIComponent(activeSession)}/messages`, {
               body: { content: text }
             });
             bodySlot.innerHTML = renderMarkdown(fallback.content || "");
           }
+        } finally {
+          if (copilotPendingSessionId === activeSession) copilotPendingSessionId = null;
+          notifyCopilot();
         }
-        await loadSessions();
       }, message => errorIn(errorEl, message));
     };
 
@@ -1705,6 +1878,22 @@ export async function agent(target, context, isCurrent, openLogin) {
 
     const form = $("#replay-form", tabBody);
     const output = $("#replay-output", tabBody);
+    const submit = $('button[type="submit"]', form) as HTMLButtonElement;
+
+    function syncReplayView() {
+      if (!tabBody.isConnected) return;
+      const running = replayStatus === "running";
+      submit.disabled = running;
+      submit.textContent = running ? "回放评估中..." : "运行离线回放";
+      if (running && !activeReplayResult) {
+        output.innerHTML = '<div class="placeholder" role="status">正在加载真实历史日度数据并执行配对回放评估…</div>';
+      } else if (replayStatus === "error") {
+        errorIn(output, replayError || "离线回放评估失败");
+      } else if (activeReplayResult) {
+        paintReplay(activeReplayResult);
+      }
+    }
+    replayListener = syncReplayView;
 
     function paintReplay(data) {
       const s = data.summary || {};
@@ -1771,32 +1960,29 @@ export async function agent(target, context, isCurrent, openLogin) {
 
     async function runReplay(notify = false) {
       const vals = formValues(form);
-      const data = await request(`${agentBase}/replay`, {
-        body: {
-          targetRoas: Number(vals.targetRoas) || 1.25,
-          minimumSpend: Number(vals.minimumSpend) || 30,
-          maxChangePercent: Number(vals.maxChangePercent) || 10,
-          limit: Number(vals.limit) || 40
-        }
+      const data = await startReplay({
+        targetRoas: Number(vals.targetRoas) || 1.25,
+        minimumSpend: Number(vals.minimumSpend) || 30,
+        maxChangePercent: Number(vals.maxChangePercent) || 10,
+        limit: Number(vals.limit) || 40
       });
-      activeReplayResult = data;
-      saveAgentState();
-      if (current() && activeTab === "replay") {
-        paintReplay(data);
-        if (notify) {
-          const s = data.summary || {};
-          toast(`离线回放完成：已评估 ${s.evaluatedCampaigns || 0} 个活动，净利润提升 ${Number(s.profitUplift || 0) >= 0 ? "+" : ""}$${Number(s.profitUplift || 0).toFixed(2)}`);
-        }
+      if (notify && data) {
+        const s = data.summary || {};
+        toast(`离线回放完成：已评估 ${s.evaluatedCampaigns || 0} 个活动，净利润提升 ${Number(s.profitUplift || 0) >= 0 ? "+" : ""}$${Number(s.profitUplift || 0).toFixed(2)}`);
       }
     }
 
     form.onsubmit = event => {
       event.preventDefault();
-      busy($("button", form), () => runReplay(true), msg => errorIn(output, msg));
+      busy(submit, () => runReplay(true), msg => {
+        if (current() && activeTab === "replay") errorIn(output, msg);
+      });
     };
 
-    if (activeReplayResult) paintReplay(activeReplayResult);
-    else runReplay(false).catch(err => { if (current() && activeTab === "replay") errorIn(output, err.message); });
+    syncReplayView();
+    if (!activeReplayResult && replayStatus === "idle") {
+      runReplay(false).catch(() => {});
+    }
   }
 
   // =========================================================================

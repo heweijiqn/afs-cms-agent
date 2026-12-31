@@ -99,6 +99,16 @@ try {
   await waitFor(() => cdp.eval("!!document.querySelector('#csv-analyze-form')"), 10000);
   await cdp.eval(`document.querySelector('#btn-load-sample-csv').click()`); await sleep(300);
   await cdp.eval(`document.querySelector('#csv-analyze-form button[type=submit]').click()`);
+  await goto("#overview", 250); await goto("#agent", 1100);
+  await waitFor(() => cdp.eval("!!document.querySelector('#csv-analyze-form')"), 15000);
+  const csvMid = await cdp.eval(`({
+    text: (document.querySelector('#csv-result-wrap')?.innerText || '').trim(),
+    disabled: document.querySelector('#csv-analyze-form button[type=submit]')?.disabled === true,
+    hasResult: !!document.querySelector('#csv-result-wrap .csv-kpi-strip')
+  })`);
+  check("CSV diagnosis remains attached after switching pages",
+    csvMid.hasResult || (/正在解析/.test(csvMid.text) && csvMid.disabled),
+    JSON.stringify(csvMid).slice(0, 180));
   await waitFor(() => cdp.eval("!!document.querySelector('#csv-result-wrap .csv-kpi-strip')"), 120000);
   const csv0 = await cdp.eval(`({ text: document.querySelector('#csv-analyze-form textarea[name=csvText]')?.value.length, result: document.querySelector('#csv-result-wrap')?.innerText.length })`);
   await goto("#overview"); await goto("#agent", 1500);
@@ -113,6 +123,16 @@ try {
   await cdp.eval(`document.querySelector('#agent-tab-body [data-tool="localization"]').click()`);
   await waitFor(() => cdp.eval("!!document.querySelector('#radar-input-text')"), 15000);
   await cdp.eval(`(() => { const el = document.querySelector('#radar-input-text'); const d = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value'); d.set.call(el, 'Best guaranteed weight loss in 7 days, doctor approved, 100% safe'); el.dispatchEvent(new Event('input', {bubbles:true})); document.querySelector('#btn-run-radar').click(); })()`);
+  await goto("#overview", 250); await goto("#agent", 1100);
+  await waitFor(() => cdp.eval("!!document.querySelector('#radar-input-text')"), 15000);
+  const radarMid = await cdp.eval(`({
+    text: (document.querySelector('#radar-result-box')?.innerText || '').trim(),
+    disabled: document.querySelector('#btn-run-radar')?.disabled === true,
+    hasResult: !!document.querySelector('#radar-result-box .radar-box')
+  })`);
+  check("compliance radar remains attached after switching pages",
+    radarMid.hasResult || (/正在执行/.test(radarMid.text) && radarMid.disabled),
+    JSON.stringify(radarMid).slice(0, 180));
   await waitFor(() => cdp.eval("!!document.querySelector('#radar-result-box .radar-box')"), 120000);
   const radar0 = await cdp.eval(`({ text: document.querySelector('#radar-input-text')?.value.length, result: document.querySelector('#radar-result-box')?.innerText.length })`);
   await goto("#overview"); await goto("#agent", 1500);
@@ -122,6 +142,197 @@ try {
   await reload();
   const radar2 = await cdp.eval(`({ tool: document.querySelector('#agent-tab-body [data-tool][aria-pressed=true]')?.dataset.tool, text: document.querySelector('#radar-input-text')?.value.length, result: (document.querySelector('#radar-result-box')?.innerText || '').length })`);
   check("radar result survives reload", radar2.tool === 'localization' && radar2.text === radar0.text && radar2.result === radar0.result, `afterReload=${JSON.stringify(radar2)}`);
+
+  // ---------- creative lab generation ----------
+  await cdp.eval(`document.querySelector('#agent-tab-body [data-tool="creative"]').click()`);
+  await waitFor(() => cdp.eval("!!document.querySelector('#creative-gen-form')"), 15000);
+  await cdp.eval(`(() => {
+    const el = document.querySelector('#creative-gen-form input[name=campaignName]');
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    d.set.call(el, 'QA page switch creative test');
+    el.dispatchEvent(new Event('input', {bubbles:true}));
+    document.querySelector('#creative-gen-form').requestSubmit();
+  })()`);
+  await goto("#overview", 250); await goto("#agent", 1200);
+  await waitFor(() => cdp.eval("!!document.querySelector('#creative-gen-form')"), 15000);
+  const creativeMid = await cdp.eval(`({
+    text: (document.querySelector('#creative-job-status')?.innerText || '').trim(),
+    disabled: document.querySelector('#creative-gen-form button[type=submit]')?.disabled === true
+  })`);
+  check("creative generation remains attached after switching pages",
+    /正在生成/.test(creativeMid.text) && creativeMid.disabled, JSON.stringify(creativeMid).slice(0, 180));
+  await waitFor(() => cdp.eval(`
+    !document.querySelector('#creative-gen-form button[type=submit]')?.disabled &&
+    !(document.querySelector('#creative-job-status')?.innerText || '').trim() &&
+    !!document.querySelector('.creative-draft-card')
+  `), 120000);
+  const creative0 = await cdp.eval(`(() => {
+    const cards = [...document.querySelectorAll('.creative-draft-card')];
+    return { tool: document.querySelector('#agent-tab-body [data-tool][aria-pressed=true]')?.dataset.tool,
+      count: cards.length, first: (cards[0]?.innerText || '').trim().slice(0, 120) };
+  })()`);
+  await goto("#overview"); await goto("#agent", 1600);
+  await waitFor(() => cdp.eval(`document.querySelectorAll('.creative-draft-card').length >= ${creative0.count}`), 15000);
+  const creative1 = await cdp.eval(`(() => {
+    const cards = [...document.querySelectorAll('.creative-draft-card')];
+    return { tool: document.querySelector('#agent-tab-body [data-tool][aria-pressed=true]')?.dataset.tool,
+      count: cards.length, first: (cards[0]?.innerText || '').trim().slice(0, 120) };
+  })()`);
+  check("generated creative drafts survive page switch",
+    creative1.tool === 'creative' && creative1.count >= creative0.count && creative1.first === creative0.first,
+    `before=${JSON.stringify(creative0)} after=${JSON.stringify(creative1)}`);
+  await reload();
+  await waitFor(() => cdp.eval(`document.querySelectorAll('.creative-draft-card').length >= ${creative0.count}`), 15000);
+  const creative2 = await cdp.eval(`(() => {
+    const cards = [...document.querySelectorAll('.creative-draft-card')];
+    return { tool: document.querySelector('#agent-tab-body [data-tool][aria-pressed=true]')?.dataset.tool,
+      count: cards.length, first: (cards[0]?.innerText || '').trim().slice(0, 120) };
+  })()`);
+  check("generated creative drafts survive reload",
+    creative2.tool === 'creative' && creative2.count >= creative0.count && creative2.first === creative0.first,
+    `afterReload=${JSON.stringify(creative2)}`);
+
+  // ---------- multilingual generation ----------
+  await cdp.eval(`document.querySelector('#agent-tab-body [data-tool="localization"]').click()`);
+  await waitFor(() => cdp.eval("!!document.querySelector('#loc-gen-form')"), 15000);
+  await cdp.eval(`(() => {
+    const el = document.querySelector('#loc-topic-input');
+    const d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    d.set.call(el, 'QA page switch localization test');
+    el.dispatchEvent(new Event('input', {bubbles:true}));
+    document.querySelector('#loc-gen-form').requestSubmit();
+  })()`);
+  await goto("#overview", 250); await goto("#agent", 1200);
+  await waitFor(() => cdp.eval("!!document.querySelector('#loc-gen-form')"), 15000);
+  const locMid = await cdp.eval(`({
+    text: (document.querySelector('#loc-gen-status')?.innerText || '').trim(),
+    disabled: document.querySelector('#loc-submit-btn')?.disabled === true
+  })`);
+  check("multilingual generation remains attached after switching pages",
+    /正在生成/.test(locMid.text) && locMid.disabled, JSON.stringify(locMid).slice(0, 180));
+  await waitFor(() => cdp.eval(`
+    !document.querySelector('#loc-submit-btn')?.disabled &&
+    !(document.querySelector('#loc-gen-status')?.innerText || '').trim() &&
+    !!document.querySelector('.creative-draft-card')
+  `), 120000);
+  const loc0 = await cdp.eval(`({
+    tool: document.querySelector('#agent-tab-body [data-tool][aria-pressed=true]')?.dataset.tool,
+    count: document.querySelectorAll('.creative-draft-card').length
+  })`);
+  await goto("#overview"); await goto("#agent", 1600);
+  await waitFor(() => cdp.eval(`document.querySelectorAll('.creative-draft-card').length >= ${loc0.count}`), 15000);
+  const loc1 = await cdp.eval(`({
+    tool: document.querySelector('#agent-tab-body [data-tool][aria-pressed=true]')?.dataset.tool,
+    count: document.querySelectorAll('.creative-draft-card').length
+  })`);
+  check("generated multilingual drafts survive page switch",
+    loc1.tool === 'localization' && loc1.count >= loc0.count,
+    `before=${JSON.stringify(loc0)} after=${JSON.stringify(loc1)}`);
+  await reload();
+  await waitFor(() => cdp.eval(`document.querySelectorAll('.creative-draft-card').length >= ${loc0.count}`), 15000);
+  const loc2 = await cdp.eval(`({
+    tool: document.querySelector('#agent-tab-body [data-tool][aria-pressed=true]')?.dataset.tool,
+    count: document.querySelectorAll('.creative-draft-card').length
+  })`);
+  check("generated multilingual drafts survive reload",
+    loc2.tool === 'localization' && loc2.count >= loc0.count,
+    `afterReload=${JSON.stringify(loc2)}`);
+
+  // ---------- offline replay ----------
+  await clickTab("replay", 1200);
+  await waitFor(() => cdp.eval("!!document.querySelector('#replay-output .gate-grid')"), 60000);
+  const replay0 = await cdp.eval(`({
+    text: (document.querySelector('#replay-output')?.innerText || '').trim(),
+    gates: document.querySelectorAll('#replay-output .gate-card').length
+  })`);
+  await goto("#overview"); await goto("#agent", 1600);
+  await waitFor(() => cdp.eval("!!document.querySelector('#replay-output .gate-grid')"), 20000);
+  const replay1 = await cdp.eval(`({
+    tab: document.querySelector('[data-agent-tab][aria-pressed=true]')?.getAttribute('data-agent-tab'),
+    text: (document.querySelector('#replay-output')?.innerText || '').trim()
+  })`);
+  check("offline replay result survives page switch",
+    replay1.tab === 'replay' && replay1.text === replay0.text && replay0.gates > 0,
+    `gates=${replay0.gates} before=${replay0.text.length} after=${replay1.text.length}`);
+  await reload();
+  const replay2 = await cdp.eval(`({
+    tab: document.querySelector('[data-agent-tab][aria-pressed=true]')?.getAttribute('data-agent-tab'),
+    text: (document.querySelector('#replay-output')?.innerText || '').trim()
+  })`);
+  check("offline replay result survives reload",
+    replay2.tab === 'replay' && replay2.text === replay0.text,
+    `afterReload=${replay2.text.length}`);
+
+  // ---------- copilot streaming reply ----------
+  await clickTab("copilot", 1200);
+  await waitFor(() => cdp.eval("!!document.querySelector('#new-chat-session') && !!document.querySelector('#chat-form')"), 15000);
+  const chatBefore = await cdp.eval(`document.querySelector('#chat-session-list [data-chat-session][aria-pressed=true]')?.dataset.chatSession || ''`);
+  await cdp.eval(`document.querySelector('#new-chat-session').click()`);
+  await waitFor(() => cdp.eval(`
+    !!document.querySelector('#chat-session-list [data-chat-session][aria-pressed=true]') &&
+    document.querySelector('#chat-session-list [data-chat-session][aria-pressed=true]')?.dataset.chatSession !== ${JSON.stringify(chatBefore)}
+  `), 15000);
+  await sleep(300);
+  await cdp.eval(`(() => {
+    const el = document.querySelector('#chat-form textarea[name=content]');
+    const d = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+    d.set.call(el, '总结当前全盘投放概况');
+    el.dispatchEvent(new Event('input', {bubbles:true}));
+    document.querySelector('#chat-form').requestSubmit();
+  })()`);
+  await goto("#overview", 250); await goto("#agent", 1100);
+  await waitFor(() => cdp.eval("!!document.querySelector('#chat-form') && !!document.querySelector('#chat-messages')"), 15000);
+  const copilotMid = await cdp.eval(`({
+    disabled: document.querySelector('#chat-send')?.disabled === true,
+    pending: !!document.querySelector('[data-copilot-pending]'),
+    replied: document.querySelectorAll('#chat-messages .chat-bubble.assistant:not([data-copilot-pending])').length > 0
+  })`);
+  check("copilot reply remains attached after switching pages",
+    copilotMid.replied || (copilotMid.disabled && copilotMid.pending),
+    JSON.stringify(copilotMid));
+  await waitFor(() => cdp.eval(`
+    !document.querySelector('#chat-send')?.disabled &&
+    !!document.querySelector('#chat-messages .chat-bubble.assistant:not([data-copilot-pending]) .analysis-text') &&
+    (document.querySelector('#chat-messages .chat-bubble.assistant:not([data-copilot-pending]) .analysis-text')?.innerText || '').trim().length > 20
+  `), 120000);
+  const copilot0 = await cdp.eval(`(() => {
+    const bubbles = [...document.querySelectorAll('#chat-messages .chat-bubble.assistant:not([data-copilot-pending])')];
+    return {
+      session: document.querySelector('#chat-session-list [data-chat-session][aria-pressed=true]')?.dataset.chatSession || '',
+      count: bubbles.length,
+      last: (bubbles[bubbles.length - 1]?.innerText || '').trim()
+    };
+  })()`);
+  await goto("#overview"); await goto("#agent", 1600);
+  await waitFor(() => cdp.eval(`document.querySelectorAll('#chat-messages .chat-bubble.assistant:not([data-copilot-pending])').length >= ${copilot0.count}`), 15000);
+  const copilot1 = await cdp.eval(`(() => {
+    const bubbles = [...document.querySelectorAll('#chat-messages .chat-bubble.assistant:not([data-copilot-pending])')];
+    return {
+      tab: document.querySelector('[data-agent-tab][aria-pressed=true]')?.getAttribute('data-agent-tab'),
+      session: document.querySelector('#chat-session-list [data-chat-session][aria-pressed=true]')?.dataset.chatSession || '',
+      count: bubbles.length,
+      last: (bubbles[bubbles.length - 1]?.innerText || '').trim()
+    };
+  })()`);
+  check("copilot conversation and reply survive page switch",
+    copilot1.tab === 'copilot' && copilot1.session === copilot0.session &&
+    copilot1.count >= copilot0.count && copilot1.last === copilot0.last,
+    `session=${copilot0.session} before=${copilot0.count}/${copilot0.last.length} after=${copilot1.count}/${copilot1.last.length}`);
+  await reload();
+  await waitFor(() => cdp.eval(`document.querySelectorAll('#chat-messages .chat-bubble.assistant:not([data-copilot-pending])').length >= ${copilot0.count}`), 20000);
+  const copilot2 = await cdp.eval(`(() => {
+    const bubbles = [...document.querySelectorAll('#chat-messages .chat-bubble.assistant:not([data-copilot-pending])')];
+    return {
+      tab: document.querySelector('[data-agent-tab][aria-pressed=true]')?.getAttribute('data-agent-tab'),
+      session: document.querySelector('#chat-session-list [data-chat-session][aria-pressed=true]')?.dataset.chatSession || '',
+      count: bubbles.length,
+      last: (bubbles[bubbles.length - 1]?.innerText || '').trim()
+    };
+  })()`);
+  check("copilot conversation and reply survive reload",
+    copilot2.tab === 'copilot' && copilot2.session === copilot0.session &&
+    copilot2.count >= copilot0.count && copilot2.last === copilot0.last,
+    `afterReload=${copilot2.count}/${copilot2.last.length}`);
 
   // ---------- workflow selected run ----------
   await clickTab("workflow", 1500);
