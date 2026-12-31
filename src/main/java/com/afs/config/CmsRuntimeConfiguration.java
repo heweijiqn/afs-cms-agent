@@ -11,7 +11,10 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
+import java.io.IOException;
+import java.net.HttpURLConnection;
 
 @Configuration(proxyBeanMethods = false)
 @Profile("!agent-sim")
@@ -20,7 +23,16 @@ import org.springframework.web.client.RestTemplate;
 public class CmsRuntimeConfiguration {
     @Bean
     public RestTemplate restTemplate(Environment environment) {
-        RestTemplate template = new RestTemplate();
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory() {
+            @Override
+            protected void prepareConnection(HttpURLConnection connection, String httpMethod) throws IOException {
+                super.prepareConnection(connection, httpMethod);
+                connection.setInstanceFollowRedirects(false);
+            }
+        };
+        requestFactory.setConnectTimeout(10_000);
+        requestFactory.setReadTimeout(30_000);
+        RestTemplate template = new RestTemplate(requestFactory);
         if (environment.acceptsProfiles(Profiles.of("local-cms"))) {
             template.getInterceptors().add((request, body, execution) -> {
                 throw new java.io.IOException("Outbound HTTP is disabled in local CMS");

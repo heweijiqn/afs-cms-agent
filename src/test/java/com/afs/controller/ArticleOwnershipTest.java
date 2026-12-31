@@ -5,9 +5,12 @@ import com.afs.dao.ArticleInfoMapper;
 import com.afs.dao.UserMapper;
 import com.afs.dao.model.ArticleInfo;
 import com.afs.dao.model.User;
+import com.afs.controller.filter.KiwiContext;
 import java.util.List;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -33,21 +36,25 @@ class ArticleOwnershipTest {
         controller.adResourceMapper = adResources;
     }
 
+    @AfterEach
+    void clearIdentity() {
+        KiwiContext.clear();
+    }
+
     @Test
     void crossTenantEditAndDeleteAreForbiddenBeforeAnyMutation() {
-        var alice = user("alice", "partner-a", User.CommonUser, true);
-        when(users.get("alice")).thenReturn(alice);
+        login(user("alice", "partner-a", User.CommonUser, true));
         var article = article("art-b", "partner-b");
         when(articles.getByArticleId("art-b")).thenReturn(article);
 
         var edit = new ArticleController.EditBody();
         edit.setArticleId("art-b");
         edit.setTitle("tampered");
-        assertForbidden(() -> controller.updateArticleInfo("alice", edit));
+        assertForbidden(() -> controller.updateArticleInfo(edit));
 
         var delete = new ArticleController.DelBody();
         delete.setArticleId("art-b");
-        assertForbidden(() -> controller.delAd("alice", delete));
+        assertForbidden(() -> controller.delAd(delete));
 
         verify(articles, never()).updateArticleInfo(any());
         verify(articles, never()).delete(anyString());
@@ -56,27 +63,27 @@ class ArticleOwnershipTest {
 
     @Test
     void allArticleScopedMutationsEnforceTheSameTenantBoundary() {
-        when(users.get("alice")).thenReturn(user("alice", "partner-a", User.CommonUser, true));
+        login(user("alice", "partner-a", User.CommonUser, true));
         when(articles.getByArticleId("art-b")).thenReturn(article("art-b", "partner-b"));
 
         var cancel = new ArticleController.CancelUpdateBody();
         cancel.setArticleId("art-b");
-        assertForbidden(() -> controller.cancelNewVersion("alice", cancel));
+        assertForbidden(() -> controller.cancelNewVersion(cancel));
 
         var onOff = new ArticleController.OnOffBody();
         onOff.setArticleId("art-b");
         onOff.setOnOff(0);
-        assertForbidden(() -> controller.onOff("alice", onOff));
+        assertForbidden(() -> controller.onOff(onOff));
 
         var archive = new ArticleController.ArchiveBody();
         archive.articleId = "art-b";
-        assertForbidden(() -> controller.archive("alice", archive));
+        assertForbidden(() -> controller.archive(archive));
 
         var audit = new ArticleController.AuditBody();
         audit.articleId = "art-b";
         audit.state = ArticleInfo.REJECT;
         audit.msg = "tampered";
-        assertForbidden(() -> controller.audit("alice", audit));
+        assertForbidden(() -> controller.audit(audit));
 
         verify(articles, never()).updateState(anyString(), anyString());
         verify(articles, never()).delete(anyString());
@@ -87,8 +94,7 @@ class ArticleOwnershipTest {
 
     @Test
     void sameTenantAndRootCanStillOperateAndSearchOnlyReturnsAuthorizedRows() {
-        when(users.get("alice")).thenReturn(user("alice", "partner-a", User.CommonUser, true));
-        when(users.get("root")).thenReturn(user("root", "hq", User.RootUser, true));
+        login(user("alice", "partner-a", User.CommonUser, true));
         var own = article("art-a", "partner-a");
         var other = article("art-b", "partner-b");
         when(articles.getByArticleId("art-a")).thenReturn(own);
@@ -101,24 +107,47 @@ class ArticleOwnershipTest {
         var edit = new ArticleController.EditBody();
         edit.setArticleId("art-a");
         edit.setTitle("allowed edit");
-        assertThat(controller.updateArticleInfo("alice", edit).code).isZero();
+        assertThat(controller.updateArticleInfo(edit).code).isZero();
 
         var deleteOwn = new ArticleController.DelBody();
         deleteOwn.setArticleId("art-a");
-        assertThat(controller.delAd("alice", deleteOwn).code).isZero();
-
-        var deleteOther = new ArticleController.DelBody();
-        deleteOther.setArticleId("art-b");
-        assertThat(controller.delAd("root", deleteOther).code).isZero();
+        assertThat(controller.delAd(deleteOwn).code).isZero();
 
         @SuppressWarnings("unchecked")
         var ownSearch = (List<java.util.Map<String, Object>>) ((java.util.Map<String, Object>) controller
-                .searchArticleId("art-", "alice").data).get("list");
+                .searchArticleId("art-").data).get("list");
         assertThat(ownSearch).extracting(row -> row.get("articleId")).containsExactly("art-a");
+
+        login(user("root", "hq", User.RootUser, true));
+        var deleteOther = new ArticleController.DelBody();
+        deleteOther.setArticleId("art-b");
+        assertThat(controller.delAd(deleteOther).code).isZero();
+
         @SuppressWarnings("unchecked")
         var rootSearch = (List<java.util.Map<String, Object>>) ((java.util.Map<String, Object>) controller
-                .searchArticleId("art-", "root").data).get("list");
+                .searchArticleId("art-").data).get("list");
         assertThat(rootSearch).hasSize(2);
+    }
+
+    @Test
+    void articleCreationTakesPartnerFromAuthenticatedContext() {
+        login(user("alice", "partner-a", User.CommonUser, true));
+        when(articles.add(any())).thenReturn(1);
+        var body = new ArticleController.AddBody();
+        body.setTitle("Authenticated tenant article");
+        body.setTextList("Body");
+        body.setLang("en");
+
+        assertThat(controller.addArticleInfo(body).code).isZero();
+        ArgumentCaptor<ArticleInfo> inserted = ArgumentCaptor.forClass(ArticleInfo.class);
+        verify(articles).add(inserted.capture());
+        assertThat(inserted.getValue().getPartner()).isEqualTo("partner-a");
+    }
+
+    private static void login(User user) {
+        var context = new KiwiContext.Context();
+        context.setUser(user);
+        KiwiContext.setContext(context);
     }
 
     private static User user(String name, String partner, int root, boolean autoArticle) {

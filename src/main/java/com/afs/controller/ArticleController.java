@@ -1,6 +1,7 @@
 package com.afs.controller;
 
 import com.afs.dao.*;
+import com.afs.controller.filter.KiwiContext;
 import com.afs.service.FeishuReportService;
 import com.afs.service.HttpService;
 import com.afs.utils.*;
@@ -51,12 +52,8 @@ public class ArticleController {
     @Autowired
     Environment environment;
 
-    private User requireValidUser(String userName) {
-        User user = StringUtils.isBlank(userName) ? null : userMapper.get(userName);
-        if (user == null || user.status != User.StatusValid) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "账号不存在或已停用");
-        }
-        return user;
+    private User requireValidUser() {
+        return KiwiContext.requireUser();
     }
 
     private ArticleInfo requireArticleAccess(User user, String articleId) {
@@ -104,14 +101,14 @@ public class ArticleController {
     }
 
     @PostMapping("/list")
-    public ResponseUtils.Result getList(@RequestHeader(Consts.HeaderUserName) String userName, @RequestBody @Valid ArticleInfoRequest request,
+    public ResponseUtils.Result getList(@RequestBody @Valid ArticleInfoRequest request,
                                         @RequestParam int pageIndex, @RequestParam int pageSize) {
         Page page = new Page();
         page.size = Math.min(100, Math.max(1, pageSize));
         page.index = pageIndex;
         int offset = Math.max(0, (pageIndex - 1)) * page.size;
         String partner = "";
-        User user = userMapper.get(userName);
+        User user = requireValidUser();
         if (user.getRoot() == User.RootUser && StringUtils.isNotEmpty(request.getPartner())) {
             partner = userMapper.get(request.getPartner()).getPartner();
         } else if (user.getRoot() == User.CommonUser){
@@ -177,7 +174,7 @@ public class ArticleController {
     }
 
     @PostMapping("/add")
-    public ResponseUtils.Result addArticleInfo(@RequestBody AddBody body, @RequestHeader(Consts.HeaderUserName) String userName) {
+    public ResponseUtils.Result addArticleInfo(@RequestBody AddBody body) {
         ArticleInfo articleInfo = new ArticleInfo();
         String articleId = "article_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         articleInfo.setArticleId(articleId);
@@ -187,7 +184,7 @@ public class ArticleController {
         articleInfo.setTerms(body.terms);
         articleInfo.setCategory(body.category);
         articleInfo.setStrategy("");
-        User user = userMapper.get(userName);
+        User user = requireValidUser();
         articleInfo.setPartner(user.getPartner());
         articleInfo.setState(ArticleInfo.AUDITING);
         articleInfo.setSite("");
@@ -218,9 +215,8 @@ public class ArticleController {
     }
 
     @PostMapping("/cancel/update")
-    public ResponseUtils.Result cancelNewVersion(@RequestHeader(Consts.HeaderUserName) String userName,
-                                                  @RequestBody @Valid CancelUpdateBody body) {
-        requireArticleAccess(requireValidUser(userName), body.getArticleId());
+    public ResponseUtils.Result cancelNewVersion(@RequestBody @Valid CancelUpdateBody body) {
+        requireArticleAccess(requireValidUser(), body.getArticleId());
         int n = articleInfoMapper.updateState(ArticleInfo.PASS, body.getArticleId());;
         if (n > 0) {
             return ResponseUtils.ok();
@@ -245,8 +241,8 @@ public class ArticleController {
     }
 
     @PostMapping("/edit")
-    public ResponseUtils.Result updateArticleInfo(@RequestHeader(Consts.HeaderUserName) String userName, @RequestBody @Valid EditBody body) {
-        User user = requireValidUser(userName);
+    public ResponseUtils.Result updateArticleInfo(@RequestBody @Valid EditBody body) {
+        User user = requireValidUser();
         ArticleInfo articleInfoDb = requireArticleAccess(user, body.getArticleId());
         int n = 0;
         if (user.autoArticle) {
@@ -320,9 +316,8 @@ public class ArticleController {
     }
 
     @PostMapping("/update/onOff")
-    public ResponseUtils.Result onOff(@RequestHeader(Consts.HeaderUserName) String userName,
-                                      @Valid @RequestBody OnOffBody body) {
-        requireArticleAccess(requireValidUser(userName), body.articleId);
+    public ResponseUtils.Result onOff(@Valid @RequestBody OnOffBody body) {
+        requireArticleAccess(requireValidUser(), body.articleId);
         int n = articleInfoMapper.updateOnOff(body.getOnOff(), body.articleId);
         if (n > 0) {
             return ResponseUtils.ok();
@@ -338,9 +333,8 @@ public class ArticleController {
     }
 
     @PostMapping("/del")
-    public ResponseUtils.Result delAd(@RequestHeader(Consts.HeaderUserName) String userName,
-                                      @Valid @RequestBody DelBody delBody) {
-        requireArticleAccess(requireValidUser(userName), delBody.articleId);
+    public ResponseUtils.Result delAd(@Valid @RequestBody DelBody delBody) {
+        requireArticleAccess(requireValidUser(), delBody.articleId);
         int n = articleInfoMapper.delete(delBody.articleId);
         if (n > 0) {
             return ResponseUtils.ok();
@@ -360,13 +354,13 @@ public class ArticleController {
     }
 
     @PostMapping("/audit")
-    public ResponseUtils.Result audit(@RequestHeader(Consts.HeaderUserName) String userName, @RequestBody @Valid AuditBody body) {
+    public ResponseUtils.Result audit(@RequestBody @Valid AuditBody body) {
+        User user = requireValidUser();
         log.info("audit userName={}, articleId={}, state={}, site={}",
-                LogSanitizer.sanitize(userName, 64),
+                LogSanitizer.sanitize(user.getName(), 64),
                 LogSanitizer.sanitize(body.getArticleId(), 64),
                 LogSanitizer.sanitize(body.getState(), 32),
                 LogSanitizer.sanitize(body.getSite(), 64));
-        User user = requireValidUser(userName);
         if (user.getRoot() == User.CommonUser && !user.getAutoArticle()) {
             return ResponseUtils.error(-1, "no permission");
         }
@@ -420,7 +414,7 @@ public class ArticleController {
             n = articleInfoMapper.auditArticleReject(body.getArticleId(), ArticleInfo.UPDATE_REJECT, otherInfo);
         }
         if (n > 0) {
-            articleInfoMapper.recordAudit(body.getArticleId(), userName);
+            articleInfoMapper.recordAudit(body.getArticleId(), user.getName());
             return ResponseUtils.ok();
         } else {
             return ResponseUtils.error(-1, "更新失败");
@@ -434,9 +428,8 @@ public class ArticleController {
     }
 
     @PostMapping("/archive")
-    public ResponseUtils.Result archive(@RequestHeader(Consts.HeaderUserName) String userName,
-                                        @RequestBody @Valid ArchiveBody body) {
-        requireArticleAccess(requireValidUser(userName), body.articleId);
+    public ResponseUtils.Result archive(@RequestBody @Valid ArchiveBody body) {
+        requireArticleAccess(requireValidUser(), body.articleId);
         int n = articleInfoMapper.archive(ArticleInfo.ARCHIVE, body.getArticleId());
         List<AdResource> list = adResourceMapper.getByArticleId(body.getArticleId());
         list.forEach(e -> adResourceMapper.archive(AdResource.ARCHIVE, e.getAdResourceId()));
@@ -448,10 +441,9 @@ public class ArticleController {
     }
 
     @GetMapping("/search/info")
-    public ResponseUtils.Result searchArticleId(@RequestParam String articleId,
-                                                @RequestHeader(Consts.HeaderUserName) String userName) {
+    public ResponseUtils.Result searchArticleId(@RequestParam String articleId) {
         if (articleId == null || articleId.isBlank()) return ResponseUtils.result(new ArrayList<>());
-        User user = requireValidUser(userName);
+        User user = requireValidUser();
         List<ArticleInfo> list = articleInfoMapper.searchByArticleId(articleId).stream()
                 .filter(info -> user.root == User.RootUser || Objects.equals(user.partner, info.getPartner()))
                 .toList();
@@ -466,9 +458,8 @@ public class ArticleController {
     }
 
     @GetMapping("/keyword/gaData/list")
-    public ResponseUtils.Result getGaData(@RequestParam String articleId,
-            @RequestHeader(value = Consts.HeaderUserName, required = false) String userName) {
-        User user = userMapper.get(userName);
+    public ResponseUtils.Result getGaData(@RequestParam String articleId) {
+        User user = requireValidUser();
         ArticleInfo article = articleInfoMapper.getByArticleId(articleId);
         if (article == null || user == null || (user.getRoot() != User.RootUser
                 && !Objects.equals(user.getPartner(), article.getPartner()))) {
@@ -510,14 +501,8 @@ public class ArticleController {
     }
 
     @PostMapping("/cache/clear")
-    public ResponseUtils.Result clearCache(@RequestBody @Valid CloudflareCache body,
-                                           @RequestHeader(value = Consts.HeaderUserName, required = false) String userName,
-                                           @RequestHeader(value = "Token", required = false) String token) {
-        User user = userMapper.get(userName);
-        if (user == null &&
-                (cacheKey.isBlank() || !cacheKey.equals(token))) {
-            return ResponseUtils.error(-1, "权限验证失败");
-        }
+    public ResponseUtils.Result clearCache(@RequestBody @Valid CloudflareCache body) {
+        requireValidUser();
         log.info("clearCache site={}, type={}, dataCount={}",
                 LogSanitizer.sanitize(body.getSite(), 128),
                 LogSanitizer.sanitize(body.getType(), 32),

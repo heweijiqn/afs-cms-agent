@@ -172,7 +172,7 @@ public class WebhookUrlGuard {
      * flags where available and explicit CIDR checks for the ranges relevant to SSRF (including
      * CGNAT, documentation networks, benchmarking ranges, IPv4-mapped IPv6 and ULA/link-local).
      */
-    static boolean isBlockedAddress(InetAddress address) {
+    public static boolean isBlockedAddress(InetAddress address) {
         if (address == null) return true;
         if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
                 || address.isSiteLocalAddress() || address.isMulticastAddress()) {

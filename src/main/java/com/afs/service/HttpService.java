@@ -1,8 +1,12 @@
 package com.afs.service;
 
 import java.net.URI;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.StandardCopyOption;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
@@ -11,6 +15,7 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -18,12 +23,16 @@ import org.springframework.web.client.RestTemplate;
 
 @Service
 public class HttpService {
+    private static final long MAX_DOWNLOAD_BYTES = 256L * 1024L * 1024L;
     private final RestTemplate http;
     private final String openAiKey;
+    private final MediaDownloadGuard downloadGuard;
 
-    public HttpService(RestTemplate http, @Value("${cms.connectors.openai-api-key:}") String openAiKey) {
+    public HttpService(RestTemplate http, @Value("${cms.connectors.openai-api-key:}") String openAiKey,
+                       MediaDownloadGuard downloadGuard) {
         this.http = http;
         this.openAiKey = openAiKey;
+        this.downloadGuard = downloadGuard;
     }
 
     public String get(String url) {
@@ -85,12 +94,40 @@ public class HttpService {
     }
 
     public void downloadFile(String url, String destination) {
+        URI safeUri = downloadGuard.validate(url);
         Path target = Path.of(destination).toAbsolutePath();
-        http.execute(url, HttpMethod.GET, null, response -> {
-            Files.createDirectories(target.getParent());
-            Path temporary = Files.createTempFile(target.getParent(), ".download-", ".tmp");
+        Path parent = target.getParent();
+        if (parent == null) throw new IllegalArgumentException("Invalid download destination");
+        http.execute(safeUri, HttpMethod.GET, null, (ClientHttpResponse response) -> {
+            if (!response.getStatusCode().is2xxSuccessful()) {
+                throw new IOException("Media download returned HTTP " + response.getStatusCode().value());
+            }
+            MediaType contentType = response.getHeaders().getContentType();
+            String type = contentType == null ? "" : contentType.getType().toLowerCase(java.util.Locale.ROOT);
+            String subtype = contentType == null || contentType.getSubtype() == null
+                    ? "" : contentType.getSubtype().toLowerCase(java.util.Locale.ROOT);
+            boolean allowedType = ("image".equals(type) || "video".equals(type))
+                    || ("application".equals(type) && "octet-stream".equals(subtype));
+            if (!allowedType) throw new IOException("Unsupported media content type");
+            long declared = response.getHeaders().getContentLength();
+            if (declared > MAX_DOWNLOAD_BYTES) throw new IOException("Media file is too large");
+            InputStream body = response.getBody();
+            if (body == null) throw new IOException("Media response body is empty");
+            Files.createDirectories(parent);
+            Path temporary = Files.createTempFile(parent, ".download-", ".tmp");
             try {
-                Files.copy(response.getBody(), temporary, StandardCopyOption.REPLACE_EXISTING);
+                long total = 0;
+                byte[] buffer = new byte[16 * 1024];
+                try (InputStream input = body;
+                     OutputStream output = Files.newOutputStream(temporary,
+                             StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                    int read;
+                    while ((read = input.read(buffer)) != -1) {
+                        total += read;
+                        if (total > MAX_DOWNLOAD_BYTES) throw new IOException("Media file is too large");
+                        output.write(buffer, 0, read);
+                    }
+                }
                 Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(temporary);

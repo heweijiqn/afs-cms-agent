@@ -2,6 +2,7 @@ package com.afs.agent;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.afs.publicapi.utils.PublicApiPolicy;
 import com.afs.utils.ResponseUtils;
 import java.sql.SQLException;
 import java.util.List;
@@ -41,12 +42,16 @@ class LocalContentApi {
 
     @GetMapping("/api/config/get")
     Object config(@RequestHeader("Current-Site") String site, @RequestParam String name) {
-        return ResponseUtils.result(setting("config", site, name));
+        return ResponseUtils.result(setting("config", PublicApiPolicy.requireSite(site),
+                PublicApiPolicy.requirePublicConfigName(name)));
     }
 
     @GetMapping("/api/report/config/detail")
     Object report(@RequestHeader("Current-Site") String site, @RequestParam String channel) {
-        return ResponseUtils.result(setting("report", site, channel));
+        if (channel == null || !channel.matches("[A-Za-z0-9._:-]{1,128}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid report channel");
+        }
+        return ResponseUtils.result(setting("report", PublicApiPolicy.requireSite(site), channel));
     }
 
     private Object setting(String kind, String site, String name) {
@@ -62,6 +67,7 @@ class LocalContentApi {
                   javax.servlet.http.HttpServletRequest request) {
         String[] parts = request.getServletPath().split("/");
         String kind = parts[2];
+        site = PublicApiPolicy.requireSite(site);
         if (site.isBlank() || site.length() > 80 || !payload.isObject() || payload.toString().length() > 16000) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid local API payload");
         }
@@ -85,6 +91,7 @@ class LocalContentApi {
 
     @GetMapping("/api/ip/get")
     Object ip(@RequestHeader("Current-Site") String site, @RequestParam String ip) throws Exception {
+        site = PublicApiPolicy.requireSite(site);
         List<String> rows = jdbc.queryForList("""
                 SELECT CAST(payload AS VARCHAR) FROM local_api_event
                 WHERE kind = 'ip' AND site = ? AND created_at >= CURRENT_DATE

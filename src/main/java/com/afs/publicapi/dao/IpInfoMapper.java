@@ -7,6 +7,7 @@ import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.sql.Timestamp;
 import java.util.List;
 
 public interface IpInfoMapper {
@@ -17,7 +18,7 @@ public interface IpInfoMapper {
     String Table = "`ip_info`";
     String Columns = "`id`, `ip`, `site`, `ctime`, `utime`";
 
-    @Select("select " + Columns + " from " + Table + "where ip = #{ip} and site = #{site}")
+    @Select("select " + Columns + " from " + Table + " where ip = #{ip} and site = #{site}")
     IpInfo getInfoByIpAndSite(@Param("site") String site, @Param("ip") String ip);
 
     @Insert(" insert into " + Table + " (`ip`, `site`) values (#{ip}, #{site}) on duplicate key update status = 1")
@@ -31,4 +32,7 @@ public interface IpInfoMapper {
 
     @Delete("delete from " + Table + " where ip = #{ip} and site = #{site}")
     int delete(@Param("site") String site, @Param("ip") String ip);
+
+    @Delete("delete from " + Table + " where utime < #{cutoff}")
+    int deleteOlderThan(@Param("cutoff") Timestamp cutoff);
 }

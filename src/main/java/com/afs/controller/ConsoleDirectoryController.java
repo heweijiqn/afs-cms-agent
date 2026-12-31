@@ -1,6 +1,7 @@
 package com.afs.controller;
 
 import com.afs.controller.filter.RootAuth;
+import com.afs.controller.filter.KiwiContext;
 import com.afs.dao.AdAccountInfoMapper;
 import com.afs.dao.TiktokPixelInfoMapper;
 import com.afs.dao.UserMapper;
@@ -77,8 +78,8 @@ public class ConsoleDirectoryController {
     }
 
     @GetMapping("/campaign-choices")
-    public ResponseUtils.Result campaignChoices(@RequestHeader(Consts.HeaderUserName) String userName) {
-        User user = users.get(userName);
+    public ResponseUtils.Result campaignChoices() {
+        User user = KiwiContext.requireUser();
         boolean root = user.getRoot() == User.RootUser;
         List<Long> assigned = toOperator(user).adAccountList();
         List<AdAccountInfo> rows = root ? accounts.getListByQuery(0, Math.toIntExact(accounts.countByQuery()))

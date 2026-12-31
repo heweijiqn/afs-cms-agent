@@ -20,7 +20,6 @@ const groups = {
   ...Object.fromEntries([["bestreply", "Bestreply"], ["infozone", "Infozone"], ["valibooks", "Valibooks"]].map(([site, title]) =>
     [site, { title, site, operations: portalActions.map(([label, path, fields]) => [label, `/api/${site}/${path}`, fields]) }])),
   business: { title: "配置与上报", operations: [
-    ["查询站点配置", "/api/config/get", [["name", "配置名称"]]],
     ["查询报表渠道配置", "/api/report/config/detail", [["channel", "渠道"]]],
     ["查询 IP 上报状态", "/api/ip/get", [ip]],
     ["提交 IP 上报", "/api/ip/report", [], [ip]],

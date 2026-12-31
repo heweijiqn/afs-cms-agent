@@ -1,6 +1,7 @@
 package com.afs.controller;
 
 import com.afs.controller.filter.NoAuth;
+import com.afs.controller.filter.RootAuth;
 import com.afs.dao.AdResourceMapper;
 import com.afs.dao.TaboolaDataMapper;
 import com.afs.dao.TiktokDataMapper;
@@ -75,7 +76,7 @@ public class HealthController {
         return ResponseUtils.result(map);
     }
 
-    @NoAuth
+    @RootAuth
     @PostMapping("/healthX")
     ResponseUtils.Result healthX(@RequestBody Map<String, Object> mapRequest) throws Exception {
         log.info("healthX payloadSize={}", mapRequest == null ? 0 : mapRequest.size());

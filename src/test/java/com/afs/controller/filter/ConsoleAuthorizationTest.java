@@ -237,6 +237,29 @@ class ConsoleAuthorizationTest {
         assertThat(revokedResponse.getStatus()).isEqualTo(401);
     }
 
+    @Test
+    void cookieSessionRejectsSpoofedAdminNameHeader() throws Exception {
+        var tokens = new SessionTokenService();
+        ReflectionTestUtils.setField(interceptor, "sessionTokens", tokens);
+        ReflectionTestUtils.setField(interceptor, "localWorkspace", false);
+        var victim = new User();
+        victim.setName("sample");
+        victim.setRoot(User.CommonUser);
+        victim.setStatus(User.StatusValid);
+        when(users.get("sample")).thenReturn(victim);
+        when(users.get("local-admin")).thenReturn(null);
+        String token = tokens.issue("sample");
+
+        var spoofed = new MockHttpServletRequest("GET", "/cms/user/profile");
+        spoofed.addHeader("admin-console", "1");
+        spoofed.addHeader("admin-name", "local-admin");
+        spoofed.setCookies(new Cookie(SessionTokenService.COOKIE_SESSION, token));
+        var response = new MockHttpServletResponse();
+
+        assertThat(interceptor.preHandle(spoofed, response, handler())).isFalse();
+        assertThat(response.getStatus()).isEqualTo(401);
+    }
+
     private MockHttpServletRequest signedHmac(int role, String username, boolean valid) throws Exception {
         var user = new User();
         user.setName(username);

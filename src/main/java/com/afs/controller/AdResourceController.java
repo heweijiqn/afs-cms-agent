@@ -4,6 +4,7 @@ import com.afs.controller.filter.RootAuth;
 import com.afs.dao.*;
 import com.afs.dao.model.*;
 import com.afs.service.FeishuReportService;
+import com.afs.service.MediaDownloadGuard;
 import com.afs.service.TikTokApiService;
 import com.afs.service.TiktokCountryIdService;
 import com.afs.utils.*;
@@ -53,6 +54,8 @@ public class AdResourceController {
     TikTokApiService tikTokApiService;
     @Autowired
     Environment environment;
+    @Autowired
+    MediaDownloadGuard mediaDownloadGuard;
 
     @Data
     public static class AdResourceRequest {
@@ -452,6 +455,25 @@ public class AdResourceController {
         private Date utime;
     }
 
+    private void validateMaterialUrls(List<TiktokMaterialObject> materials) {
+        if (materials == null) return;
+        for (TiktokMaterialObject material : materials) {
+            if (material == null) continue;
+            validateMaterialUrl(material.getUrl(), "素材地址");
+            validateMaterialUrl(material.getCover(), "素材封面地址");
+        }
+    }
+
+    private void validateMaterialUrl(String url, String label) {
+        if (StringUtils.isBlank(url)) return;
+        try {
+            mediaDownloadGuard.validateForStorage(url);
+        } catch (IllegalArgumentException error) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, label + "不安全：" + error.getMessage());
+        }
+    }
+
     @PostMapping("/tiktok/add")
     public ResponseUtils.Result addTiktok(@RequestBody @Valid TiktokAddBody body, @RequestHeader(Consts.HeaderUserName) String userName) {
         log.info("addTiktok campaignLength={}, accountCount={}",
@@ -467,6 +489,7 @@ public class AdResourceController {
                 && body.getPlacementList().contains("PLACEMENT_TIKTOK"))) {
             return ResponseUtils.error(-1, "smart creative placement is not right");
         }
+        validateMaterialUrls(body.getMaterialList());
         boolean local = environment.acceptsProfiles(Profiles.of("local-cms"));
         Map<String, String> pixelMap = local ? Collections.emptyMap() :
                 tikTokApiService.getPixelIdByCode(body.getAdAccountList().get(0), body.getAccountId());
@@ -718,6 +741,7 @@ public class AdResourceController {
         if (!body.getBidPriceType().equals("BID_TYPE_NO_BID") && body.getBidPriceValue() == null) {
             return ResponseUtils.error(-1, "请设置出价");
         }
+        validateMaterialUrls(body.getMaterialList());
         boolean local = environment.acceptsProfiles(Profiles.of("local-cms"));
         Map<String, String> pixelMap = local ? Collections.emptyMap() :
                 tikTokApiService.getPixelIdByCode(body.getAdAccountList().get(0), body.getAccountId());

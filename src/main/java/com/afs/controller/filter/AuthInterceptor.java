@@ -107,6 +107,10 @@ public class AuthInterceptor implements HandlerInterceptor {
             if (StringUtils.isNotBlank(cookieToken) && cookieAuthAllowed(httpServletRequest, path)) {
                 String sessionUser = sessionTokens.userFor(cookieToken);
                 if (StringUtils.isNotBlank(sessionUser)) {
+                    if (StringUtils.isNotBlank(userName) && !sessionUser.equals(userName)) {
+                        onFailureLogin(httpServletResponse, "账号与登录会话不一致", 401);
+                        return false;
+                    }
                     User cookieUser = userMapper.get(sessionUser);
                     if (cookieUser != null && cookieUser.status == User.StatusValid) {
                         authenticated = true;
