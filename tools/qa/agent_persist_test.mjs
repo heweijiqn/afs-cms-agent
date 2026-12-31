@@ -63,8 +63,28 @@ try {
   await clickTab("scan", 1200);
   await waitFor(() => cdp.eval("!!document.querySelector('#btn-ai-scan-interpret')"), 15000);
   await cdp.eval(`document.querySelector('#btn-ai-scan-interpret').click()`);
-  await waitFor(() => cdp.eval("!!document.querySelector('#scan-ai-box .memory-lessons')"), 120000);
-  const scan0 = await cdp.eval(`({ scan: (document.querySelector('#scan-output')?.innerText || '').length, ai: (document.querySelector('#scan-ai-box')?.innerText || '').length })`);
+  await goto("#overview", 300);
+  await goto("#agent", 1500);
+  await waitFor(() => cdp.eval("!!document.querySelector('#scan-ai-box')"), 15000);
+  const scanInFlight = await cdp.eval(`(() => ({
+    text: (document.querySelector('#scan-ai-box')?.innerText || '').trim(),
+    disabled: document.querySelector('#btn-ai-scan-interpret')?.disabled === true,
+    hasResult: !!document.querySelector('#scan-ai-box .memory-lessons .analysis-text')
+  }))()`);
+  check("scan AI interpretation remains attached after switching pages",
+    scanInFlight.hasResult || (/正在调用/.test(scanInFlight.text) && scanInFlight.disabled),
+    JSON.stringify(scanInFlight).slice(0, 180));
+  await waitFor(() => cdp.eval(`
+    ((document.querySelector('#scan-ai-box .analysis-text')?.innerText || '').trim().length > 40) &&
+    !document.querySelector('#btn-ai-scan-interpret')?.disabled
+  `), 120000);
+  const scan0 = await cdp.eval(`({
+    scan: (document.querySelector('#scan-output')?.innerText || '').length,
+    ai: (document.querySelector('#scan-ai-box')?.innerText || '').length,
+    analysis: (document.querySelector('#scan-ai-box .analysis-text')?.innerText || '').trim().length
+  })`);
+  check("scan AI interpretation renders its report after in-flight page switch",
+    scan0.analysis > 40, `analysisChars=${scan0.analysis} boxChars=${scan0.ai}`);
   await goto("#overview"); await goto("#agent", 1500);
   await waitFor(() => cdp.eval("!!document.querySelector('#agent-tab-body')"), 10000); await sleep(1000);
   const scan1 = await cdp.eval(`({ tab: document.querySelector('[data-agent-tab][aria-pressed=true]')?.getAttribute('data-agent-tab'), scan: (document.querySelector('#scan-output')?.innerText || '').length, ai: (document.querySelector('#scan-ai-box')?.innerText || '').length })`);

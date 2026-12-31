@@ -1,7 +1,6 @@
 package com.afs.utils;
 
 import javax.crypto.Cipher;
-import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
@@ -181,47 +180,6 @@ public class Coder {
             Cipher cipher = Cipher.getInstance("RSA");
             cipher.init(Cipher.DECRYPT_MODE, priKey);
             data = cipher.doFinal(data);
-            return this;
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
-
-    public Coder hmacSha1(String key) {
-        return hmacSha1(key.getBytes(StandardCharsets.UTF_8));
-    }
-
-    public Coder hmacSha1(byte[] key) {
-        try {
-            String algorithm = "HmacSHA1";
-            SecretKeySpec signingKey = new SecretKeySpec(key, algorithm);
-            Mac mac = Mac.getInstance(algorithm);
-            mac.init(signingKey);
-            data = mac.doFinal(data);
-            return this;
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
-
-    public Coder md5() {
-        try {
-            MessageDigest messageDigest = MessageDigest.getInstance("MD5");
-            messageDigest.reset();
-            messageDigest.update(data);
-            data = messageDigest.digest();
-            return this;
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
-
-    public Coder sha1() {
-        try {
-            MessageDigest messageDigest = MessageDigest.getInstance("SHA-1");
-            messageDigest.reset();
-            messageDigest.update(data);
-            data = messageDigest.digest();
             return this;
         } catch (Throwable t) {
             throw new RuntimeException(t);

@@ -49,7 +49,6 @@ public class OpenApiConfig {
 
                         **签名算法**：HMAC-SHA256(密钥, `路径[?查询串]&方法&按名称升序的 admin-* 头&密钥&`)，
                         结果为小写十六进制。密钥取自 `data/local-admin.key`（本地管理台）或登录会话密钥。
-                        旧版 MD5 签名仅在回环 `local-cms` 开发模式下兼容。
                         """.formatted(
                         urlFor(baseUrl, "/swagger-ui.html"),
                         urlFor(baseUrl, "/v3/api-docs"),

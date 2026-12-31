@@ -147,7 +147,7 @@ public interface ArticleInfoMapper {
     @Update("update " + Table + " set `other_info` = #{otherInfo} where `article_id` = #{articleId}")
     int updateOtherInfo(@Param("otherInfo") String otherInfo, @Param("articleId") String articleId);
 
-    @Select("select article_id, title from " + Table + " where `article_id` like concat('%', #{articleId}, '%')")
+    @Select("select article_id, title, partner from " + Table + " where `article_id` like concat('%', #{articleId}, '%')")
     List<ArticleInfo> searchByArticleId(@Param("articleId") String articleId);
 
     @Select("select `site` from " + Table + " where article_id = #{articleId}")

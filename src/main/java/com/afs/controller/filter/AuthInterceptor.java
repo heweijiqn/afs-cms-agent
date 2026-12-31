@@ -36,7 +36,6 @@ import java.util.Locale;
 @Component
 public class AuthInterceptor implements HandlerInterceptor {
     private static final String CONSOLE_HEADER = "admin-console";
-    private static final String BODY_HASH_HEADER = "admin-body-md5";
     private static final Set<String> PUBLIC_ROUTES = Set.of("/", "/health", "/error", "/cms/console/mode");
     private static final Set<String> LOCAL_MAINTENANCE_ROUTES = Set.of("/open/endless/ad/resource/archive",
             "/open/adsense/data/list", "/open/ad/resource/do/last-day", "/healthX");
@@ -88,7 +87,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         String sessionToken = httpServletRequest.getHeader(SessionTokenService.HEADER_SESSION);
         boolean sessionAuth = StringUtils.isNotBlank(sessionToken);
         boolean authenticated = false;
-        if (user != null && (!localWorkspace || user.status == User.StatusValid)) {
+        if (user != null && user.status == User.StatusValid) {
             if (sessionAuth) {
                 authenticated = sessionTokens != null && sessionTokens.validFor(sessionToken, userName)
                         && verifyAdminAuth(httpServletRequest, sessionToken, false);
@@ -109,7 +108,7 @@ public class AuthInterceptor implements HandlerInterceptor {
                 String sessionUser = sessionTokens.userFor(cookieToken);
                 if (StringUtils.isNotBlank(sessionUser)) {
                     User cookieUser = userMapper.get(sessionUser);
-                    if (cookieUser != null && (!localWorkspace || cookieUser.status == User.StatusValid)) {
+                    if (cookieUser != null && cookieUser.status == User.StatusValid) {
                         authenticated = true;
                         user = cookieUser;
                     }
@@ -195,10 +194,12 @@ public class AuthInterceptor implements HandlerInterceptor {
     private boolean verifyAdminAuth(HttpServletRequest request, String salt, boolean allowLocalFallback) {
         String timestamp = request.getHeader(Consts.HeaderTimestamp);
         String nonce = request.getHeader(Consts.HeaderNonce);
-        String sigClient = request.getHeader(Consts.HeaderSignature);
         String sigV2 = request.getHeader(Consts.HeaderSignatureV2);
 
-        if (StringUtils.isBlank(sigClient) && StringUtils.isBlank(sigV2)) {
+        if (StringUtils.isBlank(sigV2)) {
+            if (StringUtils.isNotBlank(request.getHeader(Consts.HeaderSignature))) {
+                log.warn("Rejected legacy MD5 signature for {}", request.getRequestURI());
+            }
             return false;
         }
         if (StringUtils.isBlank(nonce)) {
@@ -225,27 +226,11 @@ public class AuthInterceptor implements HandlerInterceptor {
             }
         }
         String signatureSource = signatureSource(request, headerMap, salt);
-        boolean accepted;
-        if (StringUtils.isNotBlank(sigV2)) {
-            // New clients: HMAC-SHA256 over the same canonical string, keyed by the account secret.
-            accepted = hmacMatches(signatureSource, salt, sigV2);
-            if (!accepted && allowLocalFallback && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
-                accepted = hmacMatches(signatureSource.replace(salt + "&", localKey() + "&"), localKey(), sigV2);
-            }
-        } else {
-            if (!allowLocalFallback) return false;
-            String sigServer = Coder.from(signatureSource).md5().asHexLower();
-            // 本地 CMS 的密钥文件是唯一凭据来源；兼容已有 H2 库中残留的旧密码。
-            accepted = constantTimeEquals(sigServer, sigClient);
-            if (!accepted && allowLocalFallback && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
-                try {
-                    String localKey = localKey();
-                    String fallbackSource = signatureSource.replace(salt + "&", localKey + "&");
-                    accepted = constantTimeEquals(Coder.from(fallbackSource).md5().asHexLower(), sigClient);
-                } catch (Exception ignored) {
-                    // 继续按正常签名失败处理
-                }
-            }
+        boolean accepted = hmacMatches(signatureSource, salt, sigV2);
+        if (!accepted && allowLocalFallback && "local-admin".equals(request.getHeader(Consts.HeaderUserName))) {
+            String localKey = localKey();
+            accepted = !localKey.isEmpty()
+                    && hmacMatches(signatureSource.replace(salt + "&", localKey + "&"), localKey, sigV2);
         }
         if (!accepted) {
             log.warn("Invalid CMS request signature for {}", request.getRequestURI());
@@ -262,7 +247,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
     }
 
-    /** Constant-time comparison for hex signatures (avoids timing leaks on the MD5 fallback). */
+    /** Constant-time comparison for hex signatures. */
     private static boolean constantTimeEquals(String expected, String claimed) {
         if (expected == null || claimed == null) return false;
         return MessageDigest.isEqual(expected.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.US_ASCII),
@@ -300,7 +285,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         return sb.append(salt).append('&').toString();
     }
 
-    /** JSON mutations must carry an HMAC-SHA256 of the exact body; legacy MD5 is local-only. */
+    /** JSON mutations must carry an HMAC-SHA256 of the exact body. */
     private boolean verifyBodyHash(HttpServletRequest request, String salt, boolean allowLocalFallback) {
         String contentType = request.getContentType();
         boolean json = contentType != null && contentType.toLowerCase().startsWith("application/json");
@@ -322,17 +307,8 @@ public class AuthInterceptor implements HandlerInterceptor {
             }
             return accepted;
         }
-        if (!allowLocalFallback) {
-            log.warn("Missing {} for {} {}", Consts.HeaderBodySignatureV2, method, request.getRequestURI());
-            return false;
-        }
-        String claimedMd5 = request.getHeader(BODY_HASH_HEADER);
-        if (StringUtils.isBlank(claimedMd5)) {
-            log.warn("Missing {} for {} {}", BODY_HASH_HEADER, method, request.getRequestURI());
-            return false;
-        }
-        String actual = Coder.from(body).md5().asHexLower();
-        return constantTimeEquals(actual, claimedMd5);
+        log.warn("Missing {} for {} {}", Consts.HeaderBodySignatureV2, method, request.getRequestURI());
+        return false;
     }
 
     private boolean acceptNonce(String nonce, long now) {

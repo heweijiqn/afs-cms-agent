@@ -140,10 +140,4 @@ export const NAV_SECTIONS: NavSection[] = [
       { id: "profile", label: "个人资料", icon: "profile" }
     ]
   }
-];
-
-declare global {
-  interface Window {
-    md5: (input: string) => string;
-  }
-}
+ ];

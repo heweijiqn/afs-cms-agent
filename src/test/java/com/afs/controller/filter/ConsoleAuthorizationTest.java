@@ -3,7 +3,6 @@ package com.afs.controller.filter;
 import com.afs.dao.UserMapper;
 import com.afs.dao.model.User;
 import com.afs.service.SessionTokenService;
-import com.afs.utils.Coder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import javax.crypto.Mac;
@@ -133,6 +132,54 @@ class ConsoleAuthorizationTest {
     }
 
     @Test
+    void legacyMd5SignatureFallbackIsRejectedEvenInLocalWorkspace() throws Exception {
+        ReflectionTestUtils.setField(interceptor, "localWorkspace", true);
+        var user = new User();
+        user.setName("sample");
+        user.setPassword("test-signing-secret");
+        user.setRoot(User.CommonUser);
+        user.setStatus(User.StatusValid);
+        when(users.get("sample")).thenReturn(user);
+
+        var legacy = new MockHttpServletRequest("GET", "/cms/user/profile");
+        legacy.addHeader("admin-name", "sample");
+        legacy.addHeader("admin-nonce", UUID.randomUUID().toString());
+        legacy.addHeader("admin-timestamp", Long.toString(System.currentTimeMillis()));
+        legacy.addHeader("admin-console", "1");
+        legacy.addHeader("admin-signature", "0123456789abcdef0123456789abcdef");
+        var response = new MockHttpServletResponse();
+
+        assertThat(interceptor.preHandle(legacy, response, handler())).isFalse();
+        assertThat(response.getStatus()).isEqualTo(401);
+    }
+
+    @Test
+    void disabledAccountCannotUseExistingSessionOrCookieInProduction() throws Exception {
+        var tokens = new SessionTokenService();
+        ReflectionTestUtils.setField(interceptor, "sessionTokens", tokens);
+        ReflectionTestUtils.setField(interceptor, "localWorkspace", false);
+        var disabled = new User();
+        disabled.setName("sample");
+        disabled.setPassword("stored-password");
+        disabled.setRoot(User.RootUser);
+        disabled.setStatus(User.StatusInvalid);
+        when(users.get("sample")).thenReturn(disabled);
+        String token = tokens.issue("sample");
+
+        var headerSession = sessionRequest(token, "{\"value\":1}".getBytes(StandardCharsets.UTF_8), true);
+        var headerResponse = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(headerSession, headerResponse, handler())).isFalse();
+        assertThat(headerResponse.getStatus()).isEqualTo(401);
+
+        var cookieSession = new MockHttpServletRequest("GET", "/cms/user/profile");
+        cookieSession.addHeader("admin-console", "1");
+        cookieSession.setCookies(new Cookie(SessionTokenService.COOKIE_SESSION, token));
+        var cookieResponse = new MockHttpServletResponse();
+        assertThat(interceptor.preHandle(cookieSession, cookieResponse, handler())).isFalse();
+        assertThat(cookieResponse.getStatus()).isEqualTo(401);
+    }
+
+    @Test
     void httpOnlyCookieSessionAuthenticatesWithoutHmacButRequiresConsoleHeaderAndSameOrigin() throws Exception {
         var tokens = new SessionTokenService();
         ReflectionTestUtils.setField(interceptor, "sessionTokens", tokens);
@@ -218,7 +265,7 @@ class ConsoleAuthorizationTest {
         return request;
     }
 
-    private MockHttpServletRequest signed(int role, String username, boolean console) {
+    private MockHttpServletRequest signed(int role, String username, boolean console) throws Exception {
         var user = new User();
         user.setName(username);
         user.setPassword("test-signing-secret");
@@ -237,7 +284,8 @@ class ConsoleAuthorizationTest {
             signature.append(name).append('=').append(value).append('&');
         });
         signature.append(user.getPassword()).append('&');
-        request.addHeader("admin-signature", Coder.from(signature.toString()).md5().asHexLower());
+        request.addHeader("admin-signature-v2",
+                hmacHex(user.getPassword(), signature.toString().getBytes(StandardCharsets.UTF_8)));
         return request;
     }
 

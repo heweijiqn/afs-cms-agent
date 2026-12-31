@@ -51,6 +51,25 @@ public class ArticleController {
     @Autowired
     Environment environment;
 
+    private User requireValidUser(String userName) {
+        User user = StringUtils.isBlank(userName) ? null : userMapper.get(userName);
+        if (user == null || user.status != User.StatusValid) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "账号不存在或已停用");
+        }
+        return user;
+    }
+
+    private ArticleInfo requireArticleAccess(User user, String articleId) {
+        ArticleInfo article = StringUtils.isBlank(articleId) ? null : articleInfoMapper.getByArticleId(articleId);
+        if (article == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文章不存在");
+        }
+        if (user.root != User.RootUser && !Objects.equals(user.partner, article.getPartner())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权操作其他租户的文章");
+        }
+        return article;
+    }
+
     @Data
     public static class ArticleInfoVO {
         public String articleId;
@@ -199,7 +218,9 @@ public class ArticleController {
     }
 
     @PostMapping("/cancel/update")
-    public ResponseUtils.Result cancelNewVersion(@RequestBody @Valid CancelUpdateBody body) {
+    public ResponseUtils.Result cancelNewVersion(@RequestHeader(Consts.HeaderUserName) String userName,
+                                                  @RequestBody @Valid CancelUpdateBody body) {
+        requireArticleAccess(requireValidUser(userName), body.getArticleId());
         int n = articleInfoMapper.updateState(ArticleInfo.PASS, body.getArticleId());;
         if (n > 0) {
             return ResponseUtils.ok();
@@ -225,8 +246,8 @@ public class ArticleController {
 
     @PostMapping("/edit")
     public ResponseUtils.Result updateArticleInfo(@RequestHeader(Consts.HeaderUserName) String userName, @RequestBody @Valid EditBody body) {
-        ArticleInfo articleInfoDb = articleInfoMapper.getByArticleId(body.getArticleId());
-        User user = userMapper.get(userName);
+        User user = requireValidUser(userName);
+        ArticleInfo articleInfoDb = requireArticleAccess(user, body.getArticleId());
         int n = 0;
         if (user.autoArticle) {
             ArticleInfo articleInfo = new ArticleInfo();
@@ -299,7 +320,9 @@ public class ArticleController {
     }
 
     @PostMapping("/update/onOff")
-    public ResponseUtils.Result onOff(@Valid @RequestBody OnOffBody body) {
+    public ResponseUtils.Result onOff(@RequestHeader(Consts.HeaderUserName) String userName,
+                                      @Valid @RequestBody OnOffBody body) {
+        requireArticleAccess(requireValidUser(userName), body.articleId);
         int n = articleInfoMapper.updateOnOff(body.getOnOff(), body.articleId);
         if (n > 0) {
             return ResponseUtils.ok();
@@ -315,7 +338,9 @@ public class ArticleController {
     }
 
     @PostMapping("/del")
-    public ResponseUtils.Result delAd(@Valid @RequestBody DelBody delBody) {
+    public ResponseUtils.Result delAd(@RequestHeader(Consts.HeaderUserName) String userName,
+                                      @Valid @RequestBody DelBody delBody) {
+        requireArticleAccess(requireValidUser(userName), delBody.articleId);
         int n = articleInfoMapper.delete(delBody.articleId);
         if (n > 0) {
             return ResponseUtils.ok();
@@ -341,15 +366,12 @@ public class ArticleController {
                 LogSanitizer.sanitize(body.getArticleId(), 64),
                 LogSanitizer.sanitize(body.getState(), 32),
                 LogSanitizer.sanitize(body.getSite(), 64));
-        User user = userMapper.get(userName);
+        User user = requireValidUser(userName);
         if (user.getRoot() == User.CommonUser && !user.getAutoArticle()) {
             return ResponseUtils.error(-1, "no permission");
         }
 
-        ArticleInfo articleInfo = articleInfoMapper.getByArticleId(body.getArticleId());
-        if (articleInfo == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "文章不存在: " + body.getArticleId());
-        }
+        ArticleInfo articleInfo = requireArticleAccess(user, body.getArticleId());
         if (!body.getState().equals(ArticleInfo.PASS) && !body.getState().equals(ArticleInfo.REJECT)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的审核状态: " + body.getState());
         }
@@ -412,7 +434,9 @@ public class ArticleController {
     }
 
     @PostMapping("/archive")
-    public ResponseUtils.Result archive(@RequestBody @Valid ArchiveBody body) {
+    public ResponseUtils.Result archive(@RequestHeader(Consts.HeaderUserName) String userName,
+                                        @RequestBody @Valid ArchiveBody body) {
+        requireArticleAccess(requireValidUser(userName), body.articleId);
         int n = articleInfoMapper.archive(ArticleInfo.ARCHIVE, body.getArticleId());
         List<AdResource> list = adResourceMapper.getByArticleId(body.getArticleId());
         list.forEach(e -> adResourceMapper.archive(AdResource.ARCHIVE, e.getAdResourceId()));
@@ -424,9 +448,13 @@ public class ArticleController {
     }
 
     @GetMapping("/search/info")
-    public ResponseUtils.Result searchArticleId(@RequestParam String articleId) {
+    public ResponseUtils.Result searchArticleId(@RequestParam String articleId,
+                                                @RequestHeader(Consts.HeaderUserName) String userName) {
         if (articleId == null || articleId.isBlank()) return ResponseUtils.result(new ArrayList<>());
-        List<ArticleInfo> list = articleInfoMapper.searchByArticleId(articleId);
+        User user = requireValidUser(userName);
+        List<ArticleInfo> list = articleInfoMapper.searchByArticleId(articleId).stream()
+                .filter(info -> user.root == User.RootUser || Objects.equals(user.partner, info.getPartner()))
+                .toList();
         List<Map> resultList = new ArrayList<>();
         for (ArticleInfo info : list) {
             Map<String, Object> map = new HashMap<>();

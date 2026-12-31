@@ -10,12 +10,14 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.eclipse.jetty.util.StringUtil;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.util.StringUtils;
 import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -24,11 +26,15 @@ import java.net.URI;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Service
 public class TikTokApiService {
+    private static final Pattern ADVERTISER_ID = Pattern.compile("[0-9]{1,32}");
+    private static final Pattern PIXEL_CODE = Pattern.compile("[A-Za-z0-9_-]{1,128}");
+
     static String mTempPath = "/home/ecs-user/work/temp/img/";
 
     static String UpdateCampaignStatusUrl = "https://business-api.tiktok.com/open_api/v1.3/campaign/status/update/";
@@ -398,9 +404,13 @@ public class TikTokApiService {
     }
 
     public Map<String, Object> getIdentityInfo(String advertiserId) {
+        String safeAdvertiserId = requireAdvertiserId(advertiserId);
         Map<String, String> headerMap = new HashMap<>();
         headerMap.put("Access-Token", TiktokAdDataService.mToken);
-        String response = httpService.get(getIdentifyUrl + "?advertiser_id=" + advertiserId, headerMap);
+        URI uri = UriComponentsBuilder.fromHttpUrl(getIdentifyUrl)
+                .queryParam("advertiser_id", safeAdvertiserId)
+                .build().encode().toUri();
+        String response = httpService.get(uri, headerMap);
         Map<String, Object> responseMap = JsonUtils.toMap(response);
         Map dataMap = (Map) responseMap.get("data");
         List<Map> identityList = (List<Map>) dataMap.get("identity_list");
@@ -409,9 +419,15 @@ public class TikTokApiService {
     }
 
     public Map<String, String> getPixelIdByCode(String advertiserId, String pixelCode) {
+        String safeAdvertiserId = requireAdvertiserId(advertiserId);
+        String safePixelCode = requirePixelCode(pixelCode);
         Map<String, String> headerMap = new HashMap<>();
         headerMap.put("Access-Token", TiktokAdDataService.mToken);
-        String response = httpService.get(getPixelInfoUrl + "?advertiser_id=" + advertiserId + "&code=" + pixelCode, headerMap);
+        URI uri = UriComponentsBuilder.fromHttpUrl(getPixelInfoUrl)
+                .queryParam("advertiser_id", safeAdvertiserId)
+                .queryParam("code", safePixelCode)
+                .build().encode().toUri();
+        String response = httpService.get(uri, headerMap);
         Map<String, Object> responseMap = JsonUtils.toMap(response);
         Integer code = (Integer) responseMap.get("code");
         if (code != 0) {
@@ -433,6 +449,22 @@ public class TikTokApiService {
         resultMap.put("pixelId", pixelId);
         resultMap.put("eventType", eventType);
         return resultMap;
+    }
+
+    private static String requireAdvertiserId(String value) {
+        String safe = value == null ? "" : value.strip();
+        if (!ADVERTISER_ID.matcher(safe).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "advertiser_id 格式无效");
+        }
+        return safe;
+    }
+
+    private static String requirePixelCode(String value) {
+        String safe = value == null ? "" : value.strip();
+        if (!PIXEL_CODE.matcher(safe).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "pixel code 格式无效");
+        }
+        return safe;
     }
 
     public String handleVideoUpload(String url, String advertiserId, String path) {

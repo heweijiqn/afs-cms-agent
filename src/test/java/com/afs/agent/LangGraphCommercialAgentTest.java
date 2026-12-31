@@ -2,7 +2,6 @@ package com.afs.agent;
 
 import com.afs.Application;
 import com.afs.service.OpDailyReportService;
-import com.afs.utils.Coder;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -16,6 +15,8 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -375,14 +376,24 @@ class LangGraphCommercialAgentTest {
         byte[] payload = body == null ? null : json.writeValueAsBytes(body);
         var headers = new TreeMap<>(Map.of("admin-console", "1", "admin-name", "local-admin",
                 "admin-nonce", UUID.randomUUID().toString(), "admin-timestamp", Long.toString(System.currentTimeMillis())));
-        if (payload != null) headers.put("admin-body-md5", Coder.from(payload).md5().asHexLower());
+        if (payload != null) headers.put("admin-body-signature-v2", hmacHex(SIGNING_KEY, payload));
         var signed = new StringBuilder(path).append("&").append(method).append("&");
         headers.forEach((name, value) -> {
             request.header(name, value);
             signed.append(name).append("=").append(value).append("&");
         });
-        request.header("admin-signature", Coder.from(signed.append(SIGNING_KEY).append("&").toString()).md5().asHexLower());
+        request.header("admin-signature-v2",
+                hmacHex(SIGNING_KEY, signed.append(SIGNING_KEY).append("&").toString().getBytes(StandardCharsets.UTF_8)));
         if (payload != null) request.contentType("application/json").content(payload);
         return json.readTree(cms.perform(request).andExpect(status().is(statusCode)).andReturn().getResponse().getContentAsByteArray());
+    }
+
+    private static String hmacHex(String key, byte[] value) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        byte[] digest = mac.doFinal(value);
+        StringBuilder out = new StringBuilder(digest.length * 2);
+        for (byte item : digest) out.append(String.format("%02x", item));
+        return out.toString();
     }
 }

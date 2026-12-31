@@ -95,6 +95,11 @@ let selectedSessionId;
 let chatSessions = [];
 let activeScanResult = null;
 let activeScanInterpret = null;
+let scanInterpretStatus: "idle" | "running" | "success" | "error" = "idle";
+let scanInterpretError = "";
+let scanInterpretRequest: Promise<any> | null = null;
+let scanInterpretToken = 0;
+let scanInterpretListener: (() => void) | null = null;
 let activeReplayResult = null;
 let activeFiveAgentResult = null;
 
@@ -141,7 +146,10 @@ function restoreAgentState() {
     if (typeof saved.aiOnlyFilter === "boolean") aiOnlyFilter = saved.aiOnlyFilter;
     if (typeof saved.selectedSessionId === "string") selectedSessionId = saved.selectedSessionId || undefined;
     if (saved.activeScanResult) activeScanResult = saved.activeScanResult;
-    if (saved.activeScanInterpret) activeScanInterpret = saved.activeScanInterpret;
+    if (saved.activeScanInterpret) {
+      activeScanInterpret = saved.activeScanInterpret;
+      scanInterpretStatus = "success";
+    }
     if (saved.activeReplayResult) activeReplayResult = saved.activeReplayResult;
     if (saved.activeFiveAgentResult) activeFiveAgentResult = saved.activeFiveAgentResult;
   } catch {
@@ -192,6 +200,11 @@ export function resetAgent() {
   chatSessions = [];
   activeScanResult = null;
   activeScanInterpret = null;
+  scanInterpretStatus = "idle";
+  scanInterpretError = "";
+  scanInterpretRequest = null;
+  scanInterpretToken += 1;
+  scanInterpretListener = null;
   activeReplayResult = null;
   activeFiveAgentResult = null;
   workflowViewMode = "list";
@@ -201,6 +214,53 @@ export function resetAgent() {
   } catch {
     // ignore storage restrictions
   }
+}
+
+function resetScanInterpret() {
+  scanInterpretToken += 1;
+  scanInterpretRequest = null;
+  activeScanInterpret = null;
+  scanInterpretError = "";
+  scanInterpretStatus = "idle";
+}
+
+function notifyScanInterpret() {
+  if (scanInterpretListener) scanInterpretListener();
+}
+
+function startScanInterpret(data: any): Promise<any> {
+  if (scanInterpretStatus === "running" && scanInterpretRequest) return scanInterpretRequest;
+  const token = ++scanInterpretToken;
+  const counts = data?.counts || {};
+  const items = data?.items || [];
+  const digest = `扫描活动数=${data?.scannedCampaigns || 0}, 急需止损=${counts.criticalBleed || 0}, 回收偏低=${counts.underperforming || 0}, 放量机会=${counts.scaleOpportunity || 0}, 缺规则护栏=${counts.ruleUnbound || 0}\n重点活动前8条：\n`
+    + items.slice(0, 8).map((item: any) =>
+      `- [${item.category}] ${item.name || item.campaignId} (${item.platform}): 花费=$${item.spend}, 收入=$${item.revenue}, ROAS=${item.roas}x`).join("\n");
+  activeScanInterpret = null;
+  scanInterpretError = "";
+  scanInterpretStatus = "running";
+  notifyScanInterpret();
+  const pending = request(`${agentBase}/ext/scan-interpret`, { body: { contextText: digest } })
+    .then(result => {
+      if (token !== scanInterpretToken) return result;
+      activeScanInterpret = result;
+      scanInterpretStatus = "success";
+      saveAgentState();
+      notifyScanInterpret();
+      return result;
+    })
+    .catch(error => {
+      if (token !== scanInterpretToken) return null;
+      scanInterpretStatus = "error";
+      scanInterpretError = error?.message || "AI 深度解读失败，请稍后重试";
+      notifyScanInterpret();
+      throw error;
+    })
+    .finally(() => {
+      if (token === scanInterpretToken) scanInterpretRequest = null;
+    });
+  scanInterpretRequest = pending;
+  return pending;
 }
 
 export async function refreshRuns() {
@@ -1493,6 +1553,31 @@ export async function agent(target, context, isCurrent, openLogin) {
 
     const form = $("#scan-form", tabBody);
     const output = $("#scan-output", tabBody);
+    const aiButtonLabel = "✦ AI 深度解读巡检结果";
+
+    function syncScanInterpretView() {
+      if (!output.isConnected) return;
+      const box = $("#scan-ai-box", output);
+      const button = $("#btn-ai-scan-interpret", output);
+      if (box) {
+        if (scanInterpretStatus === "running") {
+          box.innerHTML = '<div class="placeholder scan-ai-running" role="status">正在调用大模型深度解读全盘巡检数据…</div>';
+        } else if (scanInterpretStatus === "success" && activeScanInterpret) {
+          box.innerHTML = scanAiMarkup(activeScanInterpret);
+        } else if (scanInterpretStatus === "error") {
+          box.innerHTML = `<div class="error scan-ai-error" role="alert">${e(scanInterpretError)}</div>`;
+        } else {
+          box.innerHTML = "";
+        }
+      }
+      if (button) {
+        const running = scanInterpretStatus === "running";
+        button.disabled = running;
+        button.textContent = running ? "处理中..." : aiButtonLabel;
+        if (running) button.setAttribute("aria-busy", "true");
+        else button.removeAttribute("aria-busy");
+      }
+    }
 
     function paintScan(data) {
       const counts = data.counts || {};
@@ -1529,22 +1614,17 @@ export async function agent(target, context, isCurrent, openLogin) {
       output.innerHTML = toolbar + cards + table(["等级", "分类", "活动", "平台", "最新日报花费", "收入", "ROAS", "诊断摘要", "操作"],
         rows, "当前阈值下未发现异常或放量项，可调整目标 ROAS 或最低花费重试。");
 
-      // Restore the last AI interpretation of this scan (if any) so switching pages does not lose it.
-      const restoredAiBox = $("#scan-ai-box", output);
-      if (restoredAiBox && activeScanInterpret) restoredAiBox.innerHTML = scanAiMarkup(activeScanInterpret);
+      // The in-flight promise is module-scoped; returning to this page reconnects it to the new DOM.
+      scanInterpretListener = syncScanInterpretView;
+      syncScanInterpretView();
 
       const aiScanBtn = $("#btn-ai-scan-interpret", output);
       if (aiScanBtn) {
-        aiScanBtn.onclick = () => busy(aiScanBtn, async () => {
-          const box = $("#scan-ai-box", output);
-          box.innerHTML = '<div class="placeholder">正在调用大模型深度解读全盘巡检数据…</div>';
-          const digest = `扫描活动数=${data.scannedCampaigns}, 急需止损=${counts.criticalBleed || 0}, 回收偏低=${counts.underperforming || 0}, 放量机会=${counts.scaleOpportunity || 0}, 缺规则护栏=${counts.ruleUnbound || 0}\n重点活动前8条：\n`
-            + items.slice(0, 8).map(it => `- [${it.category}] ${it.name || it.campaignId} (${it.platform}): 花费=$${it.spend}, 收入=$${it.revenue}, ROAS=${it.roas}x`).join("\n");
-          const res = await request(`${agentBase}/ext/scan-interpret`, { body: { contextText: digest } });
-          activeScanInterpret = res;
-          saveAgentState();
-          box.innerHTML = scanAiMarkup(res);
-        });
+        aiScanBtn.onclick = () => {
+          if (scanInterpretStatus === "running") return;
+          startScanInterpret(data).catch(() => {});
+          syncScanInterpretView();
+        };
       }
 
       const exportBtn = $("#btn-export-scan", output);
@@ -1582,7 +1662,7 @@ export async function agent(target, context, isCurrent, openLogin) {
         body: { targetRoas: Number(vals.targetRoas) || 1.25, minimumSpend: Number(vals.minimumSpend) || 30 }
       });
       activeScanResult = data;
-      activeScanInterpret = null;
+      resetScanInterpret();
       saveAgentState();
       if (current() && activeTab === "scan") {
         paintScan(data);

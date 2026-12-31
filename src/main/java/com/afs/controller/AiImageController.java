@@ -104,10 +104,10 @@ public class AiImageController {
         String base64 = (String) mapItem.get("bytesBase64Encoded");
 
         byte[] imageBytes = Base64.getDecoder().decode(base64);
-        String md5 = Coder.from(imageBytes).md5().asHexLower();
+        String digest = Coder.from(imageBytes).sha256().asHexLower();
         InputStream inputStream = new ByteArrayInputStream(imageBytes);
         BufferedImage bufferedImage = ImageIO.read(inputStream); // 读取图像
-        String fileName = md5 + "_gb.jpeg";
+        String fileName = digest + "_gb.jpeg";
         String webFileName = ImageUtils.replaceSuffix(fileName);
         String localFilePath = "/home/ecs-user/work/temp/img/" + fileName;
         String webpFilePath = "/home/ecs-user/work/temp/img/" + webFileName;

@@ -1,8 +1,9 @@
 import lombok.extern.slf4j.Slf4j;
 
-import java.security.MessageDigest;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -38,24 +39,21 @@ public class SignDemo {
             }
         }
         str += "&secretKey=" + secure_key;
-        return getMD5Str(str);
+        return hmacSha256Hex(str, secure_key);
 
     }
 
-    public static String getMD5Str(String str) {
-        byte[] digest = null;
+    public static String hmacSha256Hex(String value, String key) {
         try {
-            MessageDigest md5 = MessageDigest.getInstance("md5");
-            digest = md5.digest(str.getBytes("utf-8"));
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] digest = mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder(digest.length * 2);
+            for (byte item : digest) out.append(String.format("%02x", item & 0xff));
+            return out.toString();
         } catch (Exception e) {
-            e.printStackTrace();
+            throw new IllegalStateException("HMAC-SHA256 failed", e);
         }
-
-        StringBuilder md5StrBuilder = new StringBuilder();
-        for (byte tmp : Objects.requireNonNull(digest)) {
-            md5StrBuilder.append(String.format("%02x", tmp & 0xff));
-        }
-        return md5StrBuilder.toString();
     }
 
 }
